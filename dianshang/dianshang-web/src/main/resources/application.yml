@@ -1,0 +1,59 @@
+server:
+  port: ${SERVER_PORT:8081}
+  shutdown: graceful
+
+spring:
+  application:
+    name: dianshang
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:local}
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: "${MYSQL_URL:jdbc:mysql://127.0.0.1:3306/dianshang?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true}"
+    username: ${MYSQL_USERNAME:root}
+    password: ${MYSQL_PASSWORD:root}
+    hikari:
+      minimum-idle: 3
+      maximum-pool-size: 10
+      connection-timeout: 5000
+  sql:
+    init:
+      # 启动时执行建表脚本（全部 CREATE TABLE IF NOT EXISTS，可重复执行）
+      mode: always
+      schema-locations: classpath:db/schema.sql
+      encoding: UTF-8
+  jackson:
+    time-zone: Asia/Shanghai
+    date-format: yyyy-MM-dd HH:mm:ss
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 15MB
+
+mybatis-plus:
+  mapper-locations: classpath*:/mapper/**/*.xml
+  type-aliases-package: com.dianshang.domain.entity
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+    db-config:
+      id-type: auto
+
+# 本地数据目录：存放采集 JSON、商品图片等
+dianshang:
+  data-dir: ${DIANSHANG_DATA_DIR:data}
+
+# 智谱 AI：视觉模型看图 + 文本向量（Key 在 application-local.yml 或环境变量里配）
+zhipu:
+  base-url: ${ZHIPU_BASE_URL:https://open.bigmodel.cn/api/paas/v4}
+  api-key: ${ZHIPU_API_KEY:}
+  vision-model: ${ZHIPU_VISION_MODEL:glm-4v-flash}
+  embedding-model: ${ZHIPU_EMBEDDING_MODEL:embedding-2}
+
+logging:
+  level:
+    root: info
+    com.dianshang: info
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{40} - %msg%n"

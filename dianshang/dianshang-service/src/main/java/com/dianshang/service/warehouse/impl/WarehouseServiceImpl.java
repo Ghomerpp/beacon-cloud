@@ -1,0 +1,462 @@
+package com.dianshang.service.warehouse.impl;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.dianshang.common.BusinessException;
+import com.dianshang.domain.dto.warehouse.ArrivalBatchDetailView;
+import com.dianshang.domain.dto.warehouse.CheckBatchItem;
+import com.dianshang.domain.dto.warehouse.CheckBatchRequest;
+import com.dianshang.domain.dto.warehouse.CreateArrivalBatchItem;
+import com.dianshang.domain.dto.warehouse.CreateArrivalBatchRequest;
+import com.dianshang.domain.dto.warehouse.ReceiptItemView;
+import com.dianshang.domain.dto.warehouse.StockView;
+import com.dianshang.domain.entity.ArrivalBatch;
+import com.dianshang.domain.entity.InboundOrder;
+import com.dianshang.domain.entity.PurchaseOrder;
+import com.dianshang.domain.entity.PurchaseOrderItem;
+import com.dianshang.domain.entity.ReceiptItem;
+import com.dianshang.domain.entity.ShortageTicket;
+import com.dianshang.domain.entity.Sku;
+import com.dianshang.domain.entity.Stock;
+import com.dianshang.domain.entity.StockMovement;
+import com.dianshang.domain.entity.Supplier;
+import com.dianshang.domain.entity.Warehouse;
+import com.dianshang.domain.mapper.ArrivalBatchMapper;
+import com.dianshang.domain.mapper.InboundOrderMapper;
+import com.dianshang.domain.mapper.PurchaseOrderItemMapper;
+import com.dianshang.domain.mapper.PurchaseOrderMapper;
+import com.dianshang.domain.mapper.ReceiptItemMapper;
+import com.dianshang.domain.mapper.ShortageTicketMapper;
+import com.dianshang.domain.mapper.SkuMapper;
+import com.dianshang.domain.mapper.StockMapper;
+import com.dianshang.domain.mapper.StockMovementMapper;
+import com.dianshang.domain.mapper.SupplierMapper;
+import com.dianshang.domain.mapper.WarehouseMapper;
+import com.dianshang.service.warehouse.WarehouseService;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ThreadLocalRandom;
+
+@Service
+public class WarehouseServiceImpl implements WarehouseService {
+
+    private static final DateTimeFormatter NO_FMT = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
+
+    private final WarehouseMapper warehouseMapper;
+    private final ArrivalBatchMapper arrivalBatchMapper;
+    private final ReceiptItemMapper receiptItemMapper;
+    private final InboundOrderMapper inboundOrderMapper;
+    private final PurchaseOrderMapper purchaseOrderMapper;
+    private final PurchaseOrderItemMapper purchaseOrderItemMapper;
+    private final SupplierMapper supplierMapper;
+    private final SkuMapper skuMapper;
+    private final StockMapper stockMapper;
+    private final StockMovementMapper stockMovementMapper;
+    private final ShortageTicketMapper shortageTicketMapper;
+
+    public WarehouseServiceImpl(WarehouseMapper warehouseMapper,
+                                ArrivalBatchMapper arrivalBatchMapper,
+                                ReceiptItemMapper receiptItemMapper,
+                                InboundOrderMapper inboundOrderMapper,
+                                PurchaseOrderMapper purchaseOrderMapper,
+                                PurchaseOrderItemMapper purchaseOrderItemMapper,
+                                SupplierMapper supplierMapper,
+                                SkuMapper skuMapper,
+                                StockMapper stockMapper,
+                                StockMovementMapper stockMovementMapper,
+                                ShortageTicketMapper shortageTicketMapper) {
+        this.warehouseMapper = warehouseMapper;
+        this.arrivalBatchMapper = arrivalBatchMapper;
+        this.receiptItemMapper = receiptItemMapper;
+        this.inboundOrderMapper = inboundOrderMapper;
+        this.purchaseOrderMapper = purchaseOrderMapper;
+        this.purchaseOrderItemMapper = purchaseOrderItemMapper;
+        this.supplierMapper = supplierMapper;
+        this.skuMapper = skuMapper;
+        this.stockMapper = stockMapper;
+        this.stockMovementMapper = stockMovementMapper;
+        this.shortageTicketMapper = shortageTicketMapper;
+    }
+
+    @Override
+    public List<Warehouse> listWarehouses() {
+        return warehouseMapper.selectList(new LambdaQueryWrapper<Warehouse>().orderByAsc(Warehouse::getId));
+    }
+
+    @Override
+    @Transactional
+    public ArrivalBatchDetailView createBatch(CreateArrivalBatchRequest request) {
+        if (request == null || request.getPoId() == null || request.getWarehouseId() == null) {
+            throw new BusinessException("请选择采购单和收货仓库");
+        }
+        if (request.getItems() == null || request.getItems().isEmpty()) {
+            throw new BusinessException("请填写到货明细");
+        }
+        PurchaseOrder po = purchaseOrderMapper.selectById(request.getPoId());
+        if (po == null) {
+            throw new BusinessException("采购单不存在");
+        }
+        if (!"PAID".equals(po.getStatus()) && !"PARTIAL".equals(po.getStatus())) {
+            throw new BusinessException("仅已支付或部分到货的采购单可以登记到货");
+        }
+        Warehouse warehouse = warehouseMapper.selectById(request.getWarehouseId());
+        if (warehouse == null) {
+            throw new BusinessException("仓库不存在");
+        }
+
+        List<PurchaseOrderItem> poItems = purchaseOrderItemMapper.selectList(
+                new LambdaQueryWrapper<PurchaseOrderItem>().eq(PurchaseOrderItem::getPoId, po.getId()));
+        Map<Long, PurchaseOrderItem> itemMap = new HashMap<>();
+        for (PurchaseOrderItem item : poItems) {
+            itemMap.put(item.getId(), item);
+        }
+
+        // 未入库批次（待质检/已质检）已登记的到货数也要计入占用，防止重复超收
+        Map<Long, Integer> pendingByPoItem = new HashMap<>();
+        List<ArrivalBatch> pendingBatches = arrivalBatchMapper.selectList(new LambdaQueryWrapper<ArrivalBatch>()
+                .eq(ArrivalBatch::getPoId, po.getId())
+                .in(ArrivalBatch::getStatus, "ARRIVED", "CHECKED"));
+        if (!pendingBatches.isEmpty()) {
+            List<Long> pendingBatchIds = new ArrayList<>();
+            for (ArrivalBatch b : pendingBatches) {
+                pendingBatchIds.add(b.getId());
+            }
+            List<ReceiptItem> pendingItems = receiptItemMapper.selectList(
+                    new LambdaQueryWrapper<ReceiptItem>().in(ReceiptItem::getBatchId, pendingBatchIds));
+            for (ReceiptItem pendingItem : pendingItems) {
+                pendingByPoItem.merge(pendingItem.getPoItemId(), nvl(pendingItem.getArrivedQty()), Integer::sum);
+            }
+        }
+
+        Map<Long, Integer> requestSumByPoItem = new HashMap<>();
+        for (CreateArrivalBatchItem reqItem : request.getItems()) {
+            if (reqItem.getPoItemId() == null) {
+                throw new BusinessException("到货明细缺少采购行");
+            }
+            PurchaseOrderItem poItem = itemMap.get(reqItem.getPoItemId());
+            if (poItem == null) {
+                throw new BusinessException("到货明细中的采购行不属于该采购单");
+            }
+            if (reqItem.getArrivedQty() == null || reqItem.getArrivedQty() <= 0) {
+                throw new BusinessException("到货数量必须大于0");
+            }
+            requestSumByPoItem.merge(reqItem.getPoItemId(), reqItem.getArrivedQty(), Integer::sum);
+            int remaining = nvl(poItem.getQuantity())
+                    - nvl(poItem.getReceivedQty())
+                    - pendingByPoItem.getOrDefault(reqItem.getPoItemId(), 0);
+            if (requestSumByPoItem.get(reqItem.getPoItemId()) > remaining) {
+                throw new BusinessException("到货数量超过该行剩余未到数量(" + Math.max(remaining, 0) + ")");
+            }
+        }
+
+        ArrivalBatch batch = new ArrivalBatch();
+        batch.setBatchNo("AB" + LocalDateTime.now().format(NO_FMT) + ThreadLocalRandom.current().nextInt(100, 1000));
+        batch.setPoId(po.getId());
+        batch.setWarehouseId(warehouse.getId());
+        batch.setStatus("ARRIVED");
+        batch.setLogisticsNo(request.getLogisticsNo());
+        batch.setArrivedAt(LocalDateTime.now());
+        batch.setCreatedAt(LocalDateTime.now());
+        arrivalBatchMapper.insert(batch);
+
+        for (CreateArrivalBatchItem reqItem : request.getItems()) {
+            ReceiptItem item = new ReceiptItem();
+            item.setBatchId(batch.getId());
+            item.setPoItemId(reqItem.getPoItemId());
+            item.setSkuId(itemMap.get(reqItem.getPoItemId()).getSkuId());
+            item.setArrivedQty(reqItem.getArrivedQty());
+            item.setQualifiedQty(0);
+            item.setDamagedQty(0);
+            receiptItemMapper.insert(item);
+        }
+
+        po.setStatus("PARTIAL");
+        po.setUpdatedAt(LocalDateTime.now());
+        purchaseOrderMapper.updateById(po);
+
+        return buildDetail(batch);
+    }
+
+    @Override
+    public List<ArrivalBatchDetailView> listBatches(Long poId) {
+        LambdaQueryWrapper<ArrivalBatch> qw = new LambdaQueryWrapper<ArrivalBatch>()
+                .orderByDesc(ArrivalBatch::getId);
+        if (poId != null) {
+            qw.eq(ArrivalBatch::getPoId, poId);
+        }
+        List<ArrivalBatch> batches = arrivalBatchMapper.selectList(qw);
+        List<ArrivalBatchDetailView> views = new ArrayList<>();
+        for (ArrivalBatch batch : batches) {
+            views.add(buildDetail(batch));
+        }
+        return views;
+    }
+
+    @Override
+    public ArrivalBatchDetailView getBatch(Long batchId) {
+        return buildDetail(requireBatch(batchId));
+    }
+
+    @Override
+    @Transactional
+    public ArrivalBatchDetailView checkBatch(Long batchId, CheckBatchRequest request) {
+        ArrivalBatch batch = requireBatch(batchId);
+        if (!"ARRIVED".equals(batch.getStatus())) {
+            throw new BusinessException("仅待质检的批次可以质检");
+        }
+        if (request == null || request.getItems() == null || request.getItems().isEmpty()) {
+            throw new BusinessException("请填写质检明细");
+        }
+        Map<Long, CheckBatchItem> reqMap = new HashMap<>();
+        for (CheckBatchItem item : request.getItems()) {
+            if (item.getReceiptItemId() == null) {
+                throw new BusinessException("质检明细缺少收货行");
+            }
+            if (reqMap.put(item.getReceiptItemId(), item) != null) {
+                throw new BusinessException("质检明细存在重复的收货行");
+            }
+        }
+
+        List<ReceiptItem> items = receiptItemMapper.selectList(
+                new LambdaQueryWrapper<ReceiptItem>().eq(ReceiptItem::getBatchId, batch.getId()));
+        int matched = 0;
+        for (ReceiptItem item : items) {
+            CheckBatchItem reqItem = reqMap.get(item.getId());
+            if (reqItem == null) {
+                throw new BusinessException("质检明细缺少到货批次中的商品行");
+            }
+            matched++;
+            int qualified = reqItem.getQualifiedQty() == null ? -1 : reqItem.getQualifiedQty();
+            int damaged = reqItem.getDamagedQty() == null ? 0 : reqItem.getDamagedQty();
+            if (qualified < 0 || damaged < 0) {
+                throw new BusinessException("合格数和破损数不能为负数");
+            }
+            if (qualified + damaged != nvl(item.getArrivedQty())) {
+                throw new BusinessException("合格数(" + qualified + ") + 破损数(" + damaged + ") 必须等于到货数(" + item.getArrivedQty() + ")");
+            }
+            item.setQualifiedQty(qualified);
+            item.setDamagedQty(damaged);
+            item.setRemark(reqItem.getRemark());
+            item.setCheckedAt(LocalDateTime.now());
+            receiptItemMapper.updateById(item);
+        }
+        if (matched != reqMap.size()) {
+            throw new BusinessException("质检明细包含不属于该批次的商品行");
+        }
+
+        batch.setStatus("CHECKED");
+        arrivalBatchMapper.updateById(batch);
+        return buildDetail(batch);
+    }
+
+    @Override
+    @Transactional
+    public ArrivalBatchDetailView inbound(Long batchId) {
+        ArrivalBatch batch = requireBatch(batchId);
+        if (!"CHECKED".equals(batch.getStatus())) {
+            throw new BusinessException("仅已质检的批次可以入库");
+        }
+        List<ReceiptItem> items = receiptItemMapper.selectList(
+                new LambdaQueryWrapper<ReceiptItem>().eq(ReceiptItem::getBatchId, batch.getId()));
+        int totalQty = 0;
+        for (ReceiptItem item : items) {
+            totalQty += nvl(item.getQualifiedQty());
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        InboundOrder inbound = new InboundOrder();
+        inbound.setInboundNo("IN" + now.format(NO_FMT) + ThreadLocalRandom.current().nextInt(100, 1000));
+        inbound.setBatchId(batch.getId());
+        inbound.setWarehouseId(batch.getWarehouseId());
+        inbound.setTotalQty(totalQty);
+        inbound.setStatus("STORED");
+        inbound.setCreatedAt(now);
+        inboundOrderMapper.insert(inbound);
+
+        for (ReceiptItem item : items) {
+            PurchaseOrderItem poItem = purchaseOrderItemMapper.selectById(item.getPoItemId());
+            if (poItem != null) {
+                poItem.setReceivedQty(nvl(poItem.getReceivedQty()) + nvl(item.getArrivedQty()));
+                poItem.setQualifiedQty(nvl(poItem.getQualifiedQty()) + nvl(item.getQualifiedQty()));
+                poItem.setDamagedQty(nvl(poItem.getDamagedQty()) + nvl(item.getDamagedQty()));
+                purchaseOrderItemMapper.updateById(poItem);
+            }
+
+            int qualified = nvl(item.getQualifiedQty());
+            if (qualified > 0) {
+                Stock stock = stockMapper.selectOne(new LambdaQueryWrapper<Stock>()
+                        .eq(Stock::getSkuId, item.getSkuId())
+                        .eq(Stock::getWarehouseId, batch.getWarehouseId()));
+                int before = stock == null ? 0 : nvl(stock.getAvailable());
+                if (stock == null) {
+                    stock = new Stock();
+                    stock.setSkuId(item.getSkuId());
+                    stock.setWarehouseId(batch.getWarehouseId());
+                    stock.setOnHand(qualified);
+                    stock.setAvailable(qualified);
+                    stock.setInTransit(0);
+                    stock.setUpdatedAt(now);
+                    stockMapper.insert(stock);
+                } else {
+                    stock.setOnHand(nvl(stock.getOnHand()) + qualified);
+                    stock.setAvailable(before + qualified);
+                    stock.setUpdatedAt(now);
+                    stockMapper.updateById(stock);
+                }
+
+                StockMovement movement = new StockMovement();
+                movement.setSkuId(item.getSkuId());
+                movement.setWarehouseId(batch.getWarehouseId());
+                movement.setChangeType("INBOUND");
+                movement.setQuantity(qualified);
+                movement.setBeforeQty(before);
+                movement.setAfterQty(before + qualified);
+                movement.setSourceType("INBOUND_ORDER");
+                movement.setSourceNo(inbound.getInboundNo());
+                movement.setRemark("到货批次 " + batch.getBatchNo() + " 入库");
+                movement.setCreatedAt(now);
+                stockMovementMapper.insert(movement);
+
+                Sku sku = skuMapper.selectById(item.getSkuId());
+                if (sku != null && !Boolean.TRUE.equals(sku.getSellable())) {
+                    sku.setSellable(true);
+                    sku.setUpdatedAt(now);
+                    skuMapper.updateById(sku);
+                }
+                List<ShortageTicket> openTickets = shortageTicketMapper.selectList(
+                        new LambdaQueryWrapper<ShortageTicket>()
+                                .eq(ShortageTicket::getSkuId, item.getSkuId())
+                                .eq(ShortageTicket::getStatus, "OPEN"));
+                for (ShortageTicket ticket : openTickets) {
+                    ticket.setStatus("RESOLVED");
+                    ticket.setEndAt(now);
+                    shortageTicketMapper.updateById(ticket);
+                }
+            }
+        }
+
+        batch.setStatus("STORED");
+        arrivalBatchMapper.updateById(batch);
+
+        PurchaseOrder po = purchaseOrderMapper.selectById(batch.getPoId());
+        if (po != null && ("PAID".equals(po.getStatus()) || "PARTIAL".equals(po.getStatus()))) {
+            List<PurchaseOrderItem> allItems = purchaseOrderItemMapper.selectList(
+                    new LambdaQueryWrapper<PurchaseOrderItem>().eq(PurchaseOrderItem::getPoId, po.getId()));
+            boolean allDone = !allItems.isEmpty();
+            for (PurchaseOrderItem item : allItems) {
+                if (nvl(item.getReceivedQty()) < nvl(item.getQuantity())) {
+                    allDone = false;
+                    break;
+                }
+            }
+            po.setStatus(allDone ? "RECEIVED" : "PARTIAL");
+            po.setUpdatedAt(now);
+            purchaseOrderMapper.updateById(po);
+        }
+
+        return buildDetail(batch);
+    }
+
+    @Override
+    public List<StockView> listStock() {
+        List<Stock> stocks = stockMapper.selectList(new LambdaQueryWrapper<Stock>()
+                .orderByAsc(Stock::getSkuId).orderByAsc(Stock::getWarehouseId));
+        List<StockView> views = new ArrayList<>();
+        for (Stock stock : stocks) {
+            StockView view = new StockView();
+            view.setId(stock.getId());
+            view.setSkuId(stock.getSkuId());
+            Sku sku = skuMapper.selectById(stock.getSkuId());
+            if (sku != null) {
+                view.setSkuCode(sku.getSkuCode());
+                view.setSkuName(sku.getName());
+                view.setUnit(sku.getUnit());
+            }
+            view.setWarehouseId(stock.getWarehouseId());
+            Warehouse warehouse = warehouseMapper.selectById(stock.getWarehouseId());
+            view.setWarehouseName(warehouse == null ? null : warehouse.getName());
+            view.setOnHand(stock.getOnHand());
+            view.setAvailable(stock.getAvailable());
+            view.setInTransit(stock.getInTransit());
+            views.add(view);
+        }
+        return views;
+    }
+
+    @Override
+    public List<StockMovement> listMovements(Long skuId) {
+        LambdaQueryWrapper<StockMovement> qw = new LambdaQueryWrapper<StockMovement>()
+                .orderByDesc(StockMovement::getId)
+                .last("LIMIT 200");
+        if (skuId != null) {
+            qw.eq(StockMovement::getSkuId, skuId);
+        }
+        return stockMovementMapper.selectList(qw);
+    }
+
+    private ArrivalBatch requireBatch(Long batchId) {
+        ArrivalBatch batch = batchId == null ? null : arrivalBatchMapper.selectById(batchId);
+        if (batch == null) {
+            throw new BusinessException("到货批次不存在");
+        }
+        return batch;
+    }
+
+    private ArrivalBatchDetailView buildDetail(ArrivalBatch batch) {
+        ArrivalBatchDetailView view = new ArrivalBatchDetailView();
+        view.setBatch(batch);
+        PurchaseOrder po = purchaseOrderMapper.selectById(batch.getPoId());
+        if (po != null) {
+            view.setPoNo(po.getPoNo());
+            Supplier supplier = supplierMapper.selectById(po.getSupplierId());
+            view.setShopName(supplier == null ? null : supplier.getShopName());
+        }
+        Warehouse warehouse = warehouseMapper.selectById(batch.getWarehouseId());
+        view.setWarehouseName(warehouse == null ? null : warehouse.getName());
+        InboundOrder inbound = inboundOrderMapper.selectOne(new LambdaQueryWrapper<InboundOrder>()
+                .eq(InboundOrder::getBatchId, batch.getId())
+                .last("LIMIT 1"));
+        view.setInbound(inbound);
+
+        List<ReceiptItem> items = receiptItemMapper.selectList(new LambdaQueryWrapper<ReceiptItem>()
+                .eq(ReceiptItem::getBatchId, batch.getId())
+                .orderByAsc(ReceiptItem::getId));
+        List<ReceiptItemView> itemViews = new ArrayList<>();
+        for (ReceiptItem item : items) {
+            ReceiptItemView itemView = new ReceiptItemView();
+            itemView.setId(item.getId());
+            itemView.setBatchId(item.getBatchId());
+            itemView.setPoItemId(item.getPoItemId());
+            itemView.setSkuId(item.getSkuId());
+            Sku sku = skuMapper.selectById(item.getSkuId());
+            if (sku != null) {
+                itemView.setSkuCode(sku.getSkuCode());
+                itemView.setSkuName(sku.getName());
+                itemView.setUnit(sku.getUnit());
+            }
+            PurchaseOrderItem poItem = purchaseOrderItemMapper.selectById(item.getPoItemId());
+            if (poItem != null) {
+                itemView.setOrderedQty(poItem.getQuantity());
+                itemView.setPoReceivedQty(poItem.getReceivedQty());
+            }
+            itemView.setArrivedQty(item.getArrivedQty());
+            itemView.setQualifiedQty(item.getQualifiedQty());
+            itemView.setDamagedQty(item.getDamagedQty());
+            itemView.setRemark(item.getRemark());
+            itemView.setCheckedAt(item.getCheckedAt());
+            itemViews.add(itemView);
+        }
+        view.setItems(itemViews);
+        return view;
+    }
+
+    private int nvl(Integer v) {
+        return v == null ? 0 : v;
+    }
+}

@@ -4,6 +4,19 @@ target/
 !**/src/test/**/target/
 .kotlin
 
+### 前端 ###
+node_modules/
+dianshang-frontend/dist/
+
+### 敏感文件（1688 登录 Cookie 只留本地） ###
+1688_cookie.txt
+**/src/main/resources/application-local.yml
+
+### 本地采集数据（体积大，可重新采集） ###
+data/raw_1688/
+data/json_1688/
+data/images/
+
 ### IntelliJ IDEA ###
 .idea/modules.xml
 .idea/jarRepositories.xml
@@ -37,3 +50,5 @@ build/
 
 ### Mac OS ###
 .DS_Store
+### IDE 状态不入库 ###
+.idea/
