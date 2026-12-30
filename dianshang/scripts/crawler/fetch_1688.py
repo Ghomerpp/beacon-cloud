@@ -36,7 +36,11 @@ RAW_DIR = os.path.join(ROOT, "data", "raw_1688")
 JSON_DIR = os.path.join(ROOT, "data", "json_1688")
 IMG_DIR = os.path.join(ROOT, "data", "images", "offers")
 
-DEFAULT_KEYWORDS = ["保温杯", "玻璃杯", "马克杯", "塑料杯", "儿童水杯"]
+DEFAULT_KEYWORDS = [
+    "保温杯", "玻璃杯", "马克杯", "塑料杯", "儿童水杯",
+    "咖啡杯", "运动水壶", "收纳盒", "手机壳", "数据线",
+    "蓝牙耳机", "宠物碗", "厨房小工具", "桌面摆件", "洗漱包",
+]
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
@@ -80,21 +84,42 @@ def get_token(cookie):
     return m.group(1)
 
 
-def get_page_context(cookie):
-    """从搜索页 HTML 取 pageId 和 spm（接口必填参数）"""
-    url = SEARCH_PAGE + "?" + urllib.parse.urlencode({"keywords": "保温杯", "charset": "utf8"})
-    html = http_get(url, cookie, accept="text/html,application/xhtml+xml").decode("utf-8", errors="replace")
-    os.makedirs(RAW_DIR, exist_ok=True)
-    with open(os.path.join(RAW_DIR, "search_page_context.html"), "w", encoding="utf-8") as f:
-        f.write(html)
+_CTX_CACHE = None
+CACHE_FILE = os.path.join(RAW_DIR, "page_context_cache.json")
 
-    m_page = re.search(r'"pageId":"([A-Za-z0-9]+)"', html)
-    if not m_page:
-        sys.exit("搜索页未找到 pageId，可能 Cookie 已失效或遇到反爬，原始页面已存 data/raw_1688/search_page_context.html")
-    spm_meta = re.search(r'name="data-spm" content=([a-z0-9]+)', html)
-    spm_body = re.search(r'data-spm=([0-9]+)', html)
-    spm = (spm_meta.group(1) if spm_meta else "") + "." + (spm_body.group(1) if spm_body else "")
-    return m_page.group(1), spm
+
+def get_page_context(cookie):
+    """从搜索页 HTML 取 pageId 和 spm（接口必填参数）。取不到时用上次成功缓存，避免被风控拦截后中断。"""
+    global _CTX_CACHE
+    if _CTX_CACHE is not None:
+        return _CTX_CACHE
+    url = SEARCH_PAGE + "?" + urllib.parse.urlencode({"keywords": "保温杯", "charset": "utf8"})
+    for attempt in range(2):
+        try:
+            html = http_get(url, cookie, accept="text/html,application/xhtml+xml").decode("utf-8", errors="replace")
+            os.makedirs(RAW_DIR, exist_ok=True)
+            with open(os.path.join(RAW_DIR, "search_page_context.html"), "w", encoding="utf-8") as f:
+                f.write(html)
+            m_page = re.search(r'"pageId":"([A-Za-z0-9]+)"', html)
+            if m_page:
+                spm_meta = re.search(r'name="data-spm" content=([a-z0-9]+)', html)
+                spm_body = re.search(r'data-spm=([0-9]+)', html)
+                spm = (spm_meta.group(1) if spm_meta else "") + "." + (spm_body.group(1) if spm_body else "")
+                ctx = (m_page.group(1), spm)
+                _CTX_CACHE = ctx
+                with open(CACHE_FILE, "w", encoding="utf-8") as f:
+                    json.dump({"pageId": ctx[0], "spm": ctx[1]}, f)
+                return ctx
+        except Exception as e:
+            print("[ctx] 取搜索页上下文失败(第%d次): %r" % (attempt + 1, e))
+        time.sleep(3)
+
+    if os.path.exists(CACHE_FILE):
+        ctx = json.load(open(CACHE_FILE, encoding="utf-8"))
+        print("[ctx] 搜索页被风控拦截，改用缓存 pageId/spm 继续")
+        _CTX_CACHE = (ctx["pageId"], ctx["spm"])
+        return _CTX_CACHE
+    sys.exit("搜索页未找到 pageId，且无缓存可用。原始页面已存 data/raw_1688/search_page_context.html")
 
 
 def mtop_get_offer_list(cookie, token, page_id, spm, keyword, page, page_size=20):
@@ -210,7 +235,7 @@ def fetch_search(keyword, page, page_size=20):
     return len(normalized)
 
 
-def download_images(limit_per_offer=2):
+def download_images(limit_per_offer=1):
     os.makedirs(IMG_DIR, exist_ok=True)
     cookie = load_cookie()
     tasks = []
@@ -270,14 +295,24 @@ def main():
     elif args.cmd == "batch":
         for kw in DEFAULT_KEYWORDS:
             for page in range(1, args.pages + 1):
-                try:
-                    fetch_search(kw, page)
-                except SystemExit as e:
-                    print("[batch] keyword=%s page=%d 失败: %s" % (kw, page, e))
-                    raise
-                except Exception as e:
-                    print("[batch] 失败 keyword=%s page=%d: %r" % (kw, page, e))
-                time.sleep(1.2)
+                json_path = os.path.join(JSON_DIR, "search_%s_p%d.json" % (kw, page))
+                if os.path.exists(json_path) and os.path.getsize(json_path) > 100:
+                    print("[batch] 跳过已采集: %s p%d" % (kw, page))
+                    continue
+                ok = False
+                for attempt in range(3):
+                    try:
+                        fetch_search(kw, page)
+                        ok = True
+                        break
+                    except SystemExit:
+                        raise
+                    except Exception as e:
+                        print("[batch] keyword=%s page=%d 第%d次失败: %r" % (kw, page, attempt + 1, e))
+                        time.sleep(4 * (attempt + 1))
+                if not ok:
+                    print("[batch] 放弃 keyword=%s page=%d" % (kw, page))
+                time.sleep(2.0)
     elif args.cmd == "download-images":
         download_images()
 

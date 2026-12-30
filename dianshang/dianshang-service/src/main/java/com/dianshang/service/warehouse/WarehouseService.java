@@ -3,6 +3,7 @@ package com.dianshang.service.warehouse;
 import com.dianshang.domain.dto.warehouse.ArrivalBatchDetailView;
 import com.dianshang.domain.dto.warehouse.CheckBatchRequest;
 import com.dianshang.domain.dto.warehouse.CreateArrivalBatchRequest;
+import com.dianshang.domain.dto.warehouse.SalesOutRequest;
 import com.dianshang.domain.dto.warehouse.StockView;
 import com.dianshang.domain.entity.StockMovement;
 import com.dianshang.domain.entity.Warehouse;
@@ -37,4 +38,7 @@ public interface WarehouseService {
 
     /** 库存流水（可按商品过滤，最多200条） */
     List<StockMovement> listMovements(Long skuId);
+
+    /** 模拟店铺销售出库：扣库存、写 SALES_OUT 流水；总可用归零时 SKU 置为不可卖并新建断货记录 */
+    void salesOut(SalesOutRequest request);
 }

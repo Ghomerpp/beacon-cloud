@@ -49,6 +49,7 @@ const allMenus = [
   { path: '/dashboard', title: '经营看板', roles: null },
   { path: '/ai-search', title: '以图搜品', roles: ['PURCHASER', 'BOSS'] },
   { path: '/skus', title: '商品与货源', roles: null },
+  { path: '/offer-pool', title: '1688 货源池', roles: null },
   { path: '/purchase/needs', title: '采购需求', roles: ['PURCHASER', 'BOSS'] },
   { path: '/purchase/orders', title: '采购单', roles: ['PURCHASER', 'BOSS'] },
   { path: '/warehouse/batches', title: '到货收货', roles: ['WAREHOUSE', 'BOSS'] },

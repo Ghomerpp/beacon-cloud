@@ -172,7 +172,7 @@ public class DemoDataServiceImpl implements DemoDataService {
         // 4. 两个国内仓
         Long ywId = seedWarehouse("国内仓-义乌仓", "YW", "浙江省义乌市物流园区 A 区");
         Long szId = seedWarehouse("国内仓-深圳仓", "SZ", "广东省深圳市宝安区物流中心 B 区");
-        Map<String, Long> warehouseIds = new HashMap<>();
+        Map<String, Long> warehouseIds = new java.util.LinkedHashMap<>();
         warehouseIds.put("YW", ywId);
         warehouseIds.put("SZ", szId);
 
@@ -229,14 +229,18 @@ public class DemoDataServiceImpl implements DemoDataService {
             }
             skuImageMapper.insert(image);
 
-            Stock stock = new Stock();
-            stock.setSkuId(sku.getId());
-            stock.setWarehouseId(warehouseIds.get(seed.warehouseCode));
-            stock.setOnHand(seed.stock);
-            stock.setAvailable(seed.stock);
-            stock.setInTransit(0);
-            stock.setUpdatedAt(now);
-            stockMapper.insert(stock);
+            // 每个 SKU 在两个国内仓都建库存记录：初始库存落在指定仓，另一仓显示 0
+            for (Map.Entry<String, Long> wh : warehouseIds.entrySet()) {
+                boolean isSeedWarehouse = wh.getKey().equals(seed.warehouseCode);
+                Stock stock = new Stock();
+                stock.setSkuId(sku.getId());
+                stock.setWarehouseId(wh.getValue());
+                stock.setOnHand(isSeedWarehouse ? seed.stock : 0);
+                stock.setAvailable(isSeedWarehouse ? seed.stock : 0);
+                stock.setInTransit(0);
+                stock.setUpdatedAt(now);
+                stockMapper.insert(stock);
+            }
 
             if (seed.shortageDays > 0) {
                 ShortageTicket ticket = new ShortageTicket();

@@ -32,7 +32,7 @@
         v-if="detail.reconciliation.deductionAmount > 0"
         style="margin-top: 10px"
         type="warning" :closable="false"
-        :title="`三方口径：采购下单 ${detail.items.reduce((s, i) => s + i.orderedQty, 0)}，仓库实到 ${detail.items.reduce((s, i) => s + i.receivedQty, 0)}（合格 ${detail.items.reduce((s, i) => s + i.qualifiedQty, 0)}，破损 ${detail.items.reduce((s, i) => s + i.damagedQty, 0)}），未发 ${detail.items.reduce((s, i) => s + i.missingQty, 0)}；应付按合格数计算，破损+未发共扣减 ${MONEY(detail.reconciliation.deductionAmount)}`"
+        :title="`三方口径：采购下单 ${detail.items.reduce((s, i) => s + i.orderedQty, 0)}，供应商/采购申报已发 ${detail.supplierClaimedQty ?? '-'}，仓库实收 ${detail.items.reduce((s, i) => s + i.receivedQty, 0)}（合格 ${detail.items.reduce((s, i) => s + i.qualifiedQty, 0)}，破损 ${detail.items.reduce((s, i) => s + i.damagedQty, 0)}），未发 ${detail.items.reduce((s, i) => s + i.missingQty, 0)}；收货结论：${PO_STATUS[detail.poStatus]?.text || detail.poStatus}；应付按合格数计算，破损+未发共扣减 ${MONEY(detail.reconciliation.deductionAmount)}`"
       />
     </el-card>
 
@@ -73,12 +73,13 @@
               :model-value="row.handleWay" size="small" style="width: 120px"
               @change="(v) => updateHandle(row, v)">
               <el-option label="扣减不付" value="DEDUCT" />
-              <el-option label="索赔/补发" value="CLAIM" />
+              <el-option label="标记索赔" value="CLAIM" />
             </el-select>
             <span v-else>{{ HANDLE_WAY[row.handleWay] || row.handleWay }}</span>
           </template>
         </el-table-column>
       </el-table>
+      <div style="color: #909399; font-size: 12px; margin-top: 8px">说明：处理方式是差异的跟进标记（扣减不付 / 标记索赔——仅记录，线下与供应商跟进），不影响应付金额：应付始终按仓库验收合格数量计算。</div>
     </el-card>
   </div>
 </template>
@@ -89,7 +90,7 @@ import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import http from '../api/http'
 import { useAuthStore } from '../stores/auth'
-import { DIFF_TYPE, HANDLE_WAY, MONEY, RECON_STATUS } from '../utils/labels'
+import { DIFF_TYPE, HANDLE_WAY, MONEY, PO_STATUS, RECON_STATUS } from '../utils/labels'
 
 const auth = useAuthStore()
 const route = useRoute()

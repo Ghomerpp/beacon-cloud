@@ -40,6 +40,6 @@ public interface PurchaseService {
     /** 拉取 1688 订单数据，已支付则：ORDERED → PAID */
     PurchaseOrderDetailView syncOrder(Long poId);
 
-    /** 确认收货结束：PAID/PARTIAL → RECEIVED（剩余未到数量记为未发，供对账使用） */
-    PurchaseOrderDetailView finishReceiving(Long poId);
+    /** 确认收货结束：全部收齐 → RECEIVED(已收齐)，有未发 → SHORT_CLOSED(短收结束)；记录供应商/采购申报已发数 */
+    PurchaseOrderDetailView finishReceiving(Long poId, Integer supplierClaimedQty);
 }

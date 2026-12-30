@@ -66,8 +66,8 @@ public class FinanceServiceImpl implements FinanceService {
         if (po == null) {
             throw new BusinessException("采购单不存在");
         }
-        if (!"RECEIVED".equals(po.getStatus())) {
-            throw new BusinessException("仅「已到齐/确认收货结束」的采购单可以生成对账单");
+        if (!"RECEIVED".equals(po.getStatus()) && !"SHORT_CLOSED".equals(po.getStatus())) {
+            throw new BusinessException("仅收货已结束（已收齐/短收结束）的采购单可以生成对账单");
         }
         Long exists = reconciliationMapper.selectCount(new LambdaQueryWrapper<Reconciliation>()
                 .eq(Reconciliation::getPoId, po.getId()));
@@ -179,7 +179,7 @@ public class FinanceServiceImpl implements FinanceService {
             throw new BusinessException("仅待老板确认的对账单可以修改差异处理方式");
         }
         if (!"DEDUCT".equals(handleWay) && !"CLAIM".equals(handleWay)) {
-            throw new BusinessException("处理方式只能是 DEDUCT(扣减不付) 或 CLAIM(索赔/补发)");
+            throw new BusinessException("处理方式只能是 DEDUCT(扣减不付) 或 CLAIM(标记索赔)");
         }
         ReconciliationItem item = itemId == null ? null : reconciliationItemMapper.selectById(itemId);
         if (item == null || !recon.getId().equals(item.getReconId())) {
@@ -252,6 +252,8 @@ public class FinanceServiceImpl implements FinanceService {
         PurchaseOrder po = purchaseOrderMapper.selectById(recon.getPoId());
         if (po != null) {
             view.setPoNo(po.getPoNo());
+            view.setSupplierClaimedQty(po.getSupplierClaimedQty());
+            view.setPoStatus(po.getStatus());
             Supplier supplier = supplierMapper.selectById(po.getSupplierId());
             view.setShopName(supplier == null ? null : supplier.getShopName());
         }

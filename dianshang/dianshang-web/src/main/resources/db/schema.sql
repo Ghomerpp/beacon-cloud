@@ -156,6 +156,7 @@ CREATE TABLE IF NOT EXISTS purchase_order (
   platform_order_no VARCHAR(64) DEFAULT NULL COMMENT '1688模拟订单号',
   total_amount DECIMAL(12,2) NOT NULL DEFAULT 0 COMMENT '采购单总金额',
   paid_amount DECIMAL(12,2) NOT NULL DEFAULT 0 COMMENT '1688订单已支付金额(模拟拉取)',
+  supplier_claimed_qty INT DEFAULT NULL COMMENT '供应商/采购申报已发数量(收货结束时填写)',
   created_by BIGINT DEFAULT NULL COMMENT '创建人',
   ordered_at DATETIME DEFAULT NULL COMMENT '1688下单时间',
   paid_at DATETIME DEFAULT NULL COMMENT '1688支付时间',
@@ -257,7 +258,7 @@ CREATE TABLE IF NOT EXISTS reconciliation_item (
   payable_amount DECIMAL(12,2) NOT NULL COMMENT '应付金额(合格数×单价)',
   deduction_amount DECIMAL(12,2) NOT NULL DEFAULT 0 COMMENT '扣减金额((破损+未发)×单价)',
   diff_type VARCHAR(20) NOT NULL DEFAULT 'NONE' COMMENT '差异类型：NONE/DAMAGED/MISSING/MIXED',
-  handle_way VARCHAR(20) NOT NULL DEFAULT 'DEDUCT' COMMENT '处理方式：DEDUCT(扣减不付)/CLAIM(索赔/补发)',
+  handle_way VARCHAR(20) NOT NULL DEFAULT 'DEDUCT' COMMENT '处理方式(仅跟进标记，不影响金额)：DEDUCT(扣减不付)/CLAIM(标记索赔)',
   remark VARCHAR(200) DEFAULT NULL COMMENT '备注',
   KEY idx_recon_item_recon (recon_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='对账明细(含差异)';

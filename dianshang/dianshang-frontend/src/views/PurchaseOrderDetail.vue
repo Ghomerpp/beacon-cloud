@@ -23,7 +23,8 @@
         <el-descriptions-item label="创建时间">{{ detail.order.createdAt }}</el-descriptions-item>
         <el-descriptions-item label="下单时间">{{ detail.order.orderedAt || '-' }}</el-descriptions-item>
         <el-descriptions-item label="支付时间">{{ detail.order.paidAt || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="备注">{{ detail.order.remark || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="供应商申报已发">{{ detail.order.supplierClaimedQty ?? '-' }}</el-descriptions-item>
+        <el-descriptions-item label="备注" :span="2">{{ detail.order.remark || '-' }}</el-descriptions-item>
       </el-descriptions>
     </el-card>
 
@@ -103,6 +104,25 @@ async function load() {
 }
 
 async function act(action, title) {
+  if (action === 'finish-receiving') {
+    const items = detail.value.items
+    const orderedTotal = items.reduce((s, it) => s + it.quantity, 0)
+    const receivedTotal = items.reduce((s, it) => s + it.receivedQty, 0)
+    let claimed
+    try {
+      const r = await ElMessageBox.prompt(
+        `仓库实收 ${receivedTotal}，采购总数 ${orderedTotal}。请输入供应商/采购申报已发数量（默认=采购总数）：`,
+        '确认收货结束', { inputValue: String(orderedTotal), inputPattern: /^\d+$/, inputErrorMessage: '请输入非负整数' }
+      )
+      claimed = Number(r.value)
+    } catch (e) {
+      return
+    }
+    const r = await http.post(`/purchase/orders/${detail.value.order.id}/finish-receiving`, { supplierClaimedQty: claimed })
+    ElMessage.success(`操作成功，当前状态：${PO_STATUS[r.order.status]?.text || r.order.status}`)
+    await load()
+    return
+  }
   try {
     await ElMessageBox.confirm(`确定执行「${title}」？`, title, { type: 'warning' })
   } catch (e) {

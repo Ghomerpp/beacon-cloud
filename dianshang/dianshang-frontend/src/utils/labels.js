@@ -11,7 +11,8 @@ export const PO_STATUS = {
   ORDERED: { text: '已下单待支付', type: 'warning' },
   PAID: { text: '已支付', type: 'primary' },
   PARTIAL: { text: '部分到货', type: 'warning' },
-  RECEIVED: { text: '已到齐/收货结束', type: 'success' },
+  RECEIVED: { text: '已收齐', type: 'success' },
+  SHORT_CLOSED: { text: '短收结束（有未发）', type: 'warning' },
   SETTLED: { text: '已对账结算', type: 'success' },
   CLOSED: { text: '已关闭', type: 'info' }
 }
@@ -48,7 +49,7 @@ export const DIFF_TYPE = {
 
 export const HANDLE_WAY = {
   DEDUCT: '扣减不付',
-  CLAIM: '索赔/补发'
+  CLAIM: '标记索赔（仅记录，线下跟进）'
 }
 
 export const CHANGE_TYPE = {

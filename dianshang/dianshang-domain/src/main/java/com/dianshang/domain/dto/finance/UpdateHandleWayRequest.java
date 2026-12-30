@@ -5,7 +5,7 @@ package com.dianshang.domain.dto.finance;
  */
 public class UpdateHandleWayRequest {
 
-    /** 处理方式：DEDUCT(扣减不付)/CLAIM(索赔/补发) */
+    /** 处理方式：DEDUCT(扣减不付)/CLAIM(标记索赔，仅记录、不影响金额) */
     private String handleWay;
 
     public String getHandleWay() {

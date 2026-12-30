@@ -85,11 +85,17 @@ public class AuthInterceptor implements HandlerInterceptor {
         if (uri.startsWith("/api/purchase/")) {
             return PURCHASER;
         }
+        if (uri.equals("/api/warehouse/sales-out")) {
+            return Set.of("WAREHOUSE", "BOSS");
+        }
         if (uri.startsWith("/api/warehouse/")) {
             return WAREHOUSE;
         }
         if (uri.startsWith("/api/ai/")) {
             return Set.of("PURCHASER", "BOSS");
+        }
+        if (uri.startsWith("/api/offer/")) {
+            return PURCHASER;
         }
         if (uri.startsWith("/api/admin/")) {
             return BOSS;

@@ -22,7 +22,7 @@ public class PurchaseOrder {
     /** 供应商ID */
     private Long supplierId;
 
-    /** 状态：DRAFT(待下单)/PAID(已支付)/PARTIAL(部分到货)/RECEIVED(已到齐)/SETTLED(已对账结算)/CLOSED */
+    /** 状态：DRAFT(待下单)/ORDERED(已下单待支付)/PAID(已支付)/PARTIAL(部分到货)/RECEIVED(已收齐)/SHORT_CLOSED(短收结束)/SETTLED(已对账结算)/CLOSED */
     private String status;
 
     /** 1688模拟订单号 */
@@ -33,6 +33,9 @@ public class PurchaseOrder {
 
     /** 1688订单已支付金额(模拟拉取) */
     private BigDecimal paidAmount;
+
+    /** 供应商/采购申报已发数量(收货结束时填写) */
+    private Integer supplierClaimedQty;
 
     /** 创建人 */
     private Long createdBy;
@@ -106,6 +109,14 @@ public class PurchaseOrder {
 
     public void setPaidAmount(BigDecimal paidAmount) {
         this.paidAmount = paidAmount;
+    }
+
+    public Integer getSupplierClaimedQty() {
+        return supplierClaimedQty;
+    }
+
+    public void setSupplierClaimedQty(Integer supplierClaimedQty) {
+        this.supplierClaimedQty = supplierClaimedQty;
     }
 
     public Long getCreatedBy() {

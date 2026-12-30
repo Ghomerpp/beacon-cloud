@@ -41,12 +41,12 @@
     <el-dialog v-model="dialogVisible" title="生成对账单" width="520px">
       <el-form label-width="90px">
         <el-form-item label="采购单">
-          <el-select v-model="poId" placeholder="选择已到齐/收货结束的采购单" style="width: 100%">
+          <el-select v-model="poId" placeholder="选择收货已结束的采购单" style="width: 100%">
             <el-option v-for="po in receivedOrders" :key="po.order.id" :value="po.order.id"
-              :label="`${po.order.poNo}｜${po.shopName}｜采购额 ${MONEY(po.order.totalAmount)}`" />
+              :label="`${po.order.poNo}｜${po.shopName}｜${PO_STATUS[po.order.status]?.text || po.order.status}｜采购额 ${MONEY(po.order.totalAmount)}`" />
           </el-select>
         </el-form-item>
-        <div style="color: #909399; font-size: 12px">只有「已到齐/收货结束」的采购单可以生成对账单；一单一账单。</div>
+        <div style="color: #909399; font-size: 12px">只有收货已结束（已收齐 / 短收结束）的采购单可以生成对账单；一单一账单。</div>
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
@@ -62,7 +62,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import http from '../api/http'
 import { useAuthStore } from '../stores/auth'
-import { MONEY, RECON_STATUS } from '../utils/labels'
+import { MONEY, PO_STATUS, RECON_STATUS } from '../utils/labels'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -78,9 +78,10 @@ async function load() {
 
 async function openGenerate() {
   poId.value = null
-  receivedOrders.value = await http.get('/purchase/orders', { params: { status: 'RECEIVED' } })
+  const all = await http.get('/purchase/orders')
+  receivedOrders.value = all.filter((po) => ['RECEIVED', 'SHORT_CLOSED'].includes(po.order.status))
   if (receivedOrders.value.length === 0) {
-    ElMessage.warning('没有「已到齐/收货结束」的采购单，先去完成收货')
+    ElMessage.warning('没有收货已结束（已收齐/短收结束）的采购单，先去完成收货')
     return
   }
   dialogVisible.value = true

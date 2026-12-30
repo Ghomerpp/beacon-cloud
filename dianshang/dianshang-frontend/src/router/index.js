@@ -12,6 +12,7 @@ const routes = [
       { path: 'dashboard', name: 'dashboard', component: () => import('../views/Dashboard.vue'), meta: { title: '经营看板' } },
       { path: 'ai-search', name: 'aiSearch', component: () => import('../views/AiSearch.vue'), meta: { title: '以图搜品', roles: ['PURCHASER', 'BOSS'] } },
       { path: 'skus', name: 'skus', component: () => import('../views/Skus.vue'), meta: { title: '商品与货源' } },
+      { path: 'offer-pool', name: 'offerPool', component: () => import('../views/OfferPool.vue'), meta: { title: '1688 货源池' } },
       { path: 'purchase/needs', name: 'purchaseNeeds', component: () => import('../views/PurchaseNeeds.vue'), meta: { title: '采购需求', roles: ['PURCHASER', 'BOSS'] } },
       { path: 'purchase/orders', name: 'purchaseOrders', component: () => import('../views/PurchaseOrders.vue'), meta: { title: '采购单', roles: ['PURCHASER', 'BOSS'] } },
       { path: 'purchase/orders/:id', name: 'purchaseOrderDetail', component: () => import('../views/PurchaseOrderDetail.vue'), meta: { title: '采购单详情', roles: ['PURCHASER', 'BOSS'] } },

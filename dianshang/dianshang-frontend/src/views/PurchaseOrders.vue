@@ -63,6 +63,24 @@ async function load() {
 const actTexts = { place: '1688 模拟下单', sync: '同步 1688 订单（视为已支付）', 'finish-receiving': '确认收货结束' }
 
 async function act(row, action, title) {
+  if (action === 'finish-receiving') {
+    const orderedTotal = row.items.reduce((s, it) => s + it.quantity, 0)
+    const receivedTotal = row.items.reduce((s, it) => s + it.receivedQty, 0)
+    let claimed
+    try {
+      const r = await ElMessageBox.prompt(
+        `仓库实收 ${receivedTotal}，采购总数 ${orderedTotal}。请输入供应商/采购申报已发数量（默认=采购总数）：`,
+        '确认收货结束', { inputValue: String(orderedTotal), inputPattern: /^\d+$/, inputErrorMessage: '请输入非负整数' }
+      )
+      claimed = Number(r.value)
+    } catch (e) {
+      return
+    }
+    const r = await http.post(`/purchase/orders/${row.order.id}/finish-receiving`, { supplierClaimedQty: claimed })
+    ElMessage.success(`操作成功，当前状态：${PO_STATUS[r.order.status]?.text || r.order.status}`)
+    await load()
+    return
+  }
   try {
     await ElMessageBox.confirm(`确定对采购单 ${row.order.poNo} 执行「${title}」？`, title, { type: 'warning' })
   } catch (e) {

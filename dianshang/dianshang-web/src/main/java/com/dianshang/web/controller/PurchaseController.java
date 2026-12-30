@@ -2,6 +2,7 @@ package com.dianshang.web.controller;
 
 import com.dianshang.common.Result;
 import com.dianshang.domain.dto.purchase.CreatePurchaseOrderRequest;
+import com.dianshang.domain.dto.purchase.FinishReceivingRequest;
 import com.dianshang.domain.dto.purchase.PurchaseNeedView;
 import com.dianshang.domain.dto.purchase.PurchaseOrderDetailView;
 import com.dianshang.domain.dto.purchase.SkuSourceView;
@@ -73,7 +74,9 @@ public class PurchaseController {
     }
 
     @PostMapping("/orders/{id}/finish-receiving")
-    public Result<PurchaseOrderDetailView> finishReceiving(@PathVariable Long id) {
-        return Result.ok(purchaseService.finishReceiving(id));
+    public Result<PurchaseOrderDetailView> finishReceiving(@PathVariable Long id,
+                                                           @RequestBody(required = false) FinishReceivingRequest request) {
+        Integer claimed = request == null ? null : request.getSupplierClaimedQty();
+        return Result.ok(purchaseService.finishReceiving(id, claimed));
     }
 }

@@ -8,6 +8,7 @@ import com.dianshang.domain.dto.warehouse.CheckBatchRequest;
 import com.dianshang.domain.dto.warehouse.CreateArrivalBatchItem;
 import com.dianshang.domain.dto.warehouse.CreateArrivalBatchRequest;
 import com.dianshang.domain.dto.warehouse.ReceiptItemView;
+import com.dianshang.domain.dto.warehouse.SalesOutRequest;
 import com.dianshang.domain.dto.warehouse.StockView;
 import com.dianshang.domain.entity.ArrivalBatch;
 import com.dianshang.domain.entity.InboundOrder;
@@ -288,6 +289,9 @@ public class WarehouseServiceImpl implements WarehouseService {
                 purchaseOrderItemMapper.updateById(poItem);
             }
 
+            // 在途量随到货入库扣减（在途记在 SKU 的第一条库存记录上，SKU 级口径）
+            adjustInTransit(item.getSkuId(), -nvl(item.getArrivedQty()));
+
             int qualified = nvl(item.getQualifiedQty());
             if (qualified > 0) {
                 Stock stock = stockMapper.selectOne(new LambdaQueryWrapper<Stock>()
@@ -323,20 +327,26 @@ public class WarehouseServiceImpl implements WarehouseService {
                 movement.setCreatedAt(now);
                 stockMovementMapper.insert(movement);
 
+                // 可卖状态由库存派生：总可用 > 0 才可卖；恢复可卖时关闭该 SKU 的断货记录
                 Sku sku = skuMapper.selectById(item.getSkuId());
-                if (sku != null && !Boolean.TRUE.equals(sku.getSellable())) {
-                    sku.setSellable(true);
-                    sku.setUpdatedAt(now);
-                    skuMapper.updateById(sku);
-                }
-                List<ShortageTicket> openTickets = shortageTicketMapper.selectList(
-                        new LambdaQueryWrapper<ShortageTicket>()
-                                .eq(ShortageTicket::getSkuId, item.getSkuId())
-                                .eq(ShortageTicket::getStatus, "OPEN"));
-                for (ShortageTicket ticket : openTickets) {
-                    ticket.setStatus("RESOLVED");
-                    ticket.setEndAt(now);
-                    shortageTicketMapper.updateById(ticket);
+                if (sku != null) {
+                    boolean shouldSell = totalAvailable(item.getSkuId()) > 0;
+                    if (!Boolean.valueOf(shouldSell).equals(sku.getSellable())) {
+                        sku.setSellable(shouldSell);
+                        sku.setUpdatedAt(now);
+                        skuMapper.updateById(sku);
+                    }
+                    if (shouldSell) {
+                        List<ShortageTicket> openTickets = shortageTicketMapper.selectList(
+                                new LambdaQueryWrapper<ShortageTicket>()
+                                        .eq(ShortageTicket::getSkuId, item.getSkuId())
+                                        .eq(ShortageTicket::getStatus, "OPEN"));
+                        for (ShortageTicket ticket : openTickets) {
+                            ticket.setStatus("RESOLVED");
+                            ticket.setEndAt(now);
+                            shortageTicketMapper.updateById(ticket);
+                        }
+                    }
                 }
             }
         }
@@ -349,13 +359,18 @@ public class WarehouseServiceImpl implements WarehouseService {
             List<PurchaseOrderItem> allItems = purchaseOrderItemMapper.selectList(
                     new LambdaQueryWrapper<PurchaseOrderItem>().eq(PurchaseOrderItem::getPoId, po.getId()));
             boolean allDone = !allItems.isEmpty();
+            int orderedTotal = 0;
             for (PurchaseOrderItem item : allItems) {
+                orderedTotal += nvl(item.getQuantity());
                 if (nvl(item.getReceivedQty()) < nvl(item.getQuantity())) {
                     allDone = false;
-                    break;
                 }
             }
             po.setStatus(allDone ? "RECEIVED" : "PARTIAL");
+            if (allDone) {
+                // 全部收齐：申报已发数默认等于采购总数
+                po.setSupplierClaimedQty(orderedTotal);
+            }
             po.setUpdatedAt(now);
             purchaseOrderMapper.updateById(po);
         }
@@ -456,7 +471,97 @@ public class WarehouseServiceImpl implements WarehouseService {
         return view;
     }
 
+    @Override
+    @Transactional
+    public void salesOut(SalesOutRequest request) {
+        if (request == null || request.getSkuId() == null || request.getWarehouseId() == null) {
+            throw new BusinessException("请选择商品和出库仓库");
+        }
+        if (request.getQuantity() == null || request.getQuantity() <= 0) {
+            throw new BusinessException("出库数量必须大于0");
+        }
+        Sku sku = skuMapper.selectById(request.getSkuId());
+        if (sku == null) {
+            throw new BusinessException("商品不存在");
+        }
+        Warehouse warehouse = warehouseMapper.selectById(request.getWarehouseId());
+        if (warehouse == null) {
+            throw new BusinessException("仓库不存在");
+        }
+        Stock stock = stockMapper.selectOne(new LambdaQueryWrapper<Stock>()
+                .eq(Stock::getSkuId, request.getSkuId())
+                .eq(Stock::getWarehouseId, request.getWarehouseId()));
+        int available = stock == null ? 0 : nvl(stock.getAvailable());
+        if (available < request.getQuantity()) {
+            throw new BusinessException("该仓可用库存不足（当前可卖 " + available + " 件）");
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        int qty = request.getQuantity();
+        int before = available;
+        stock.setAvailable(before - qty);
+        stock.setOnHand(Math.max(nvl(stock.getOnHand()) - qty, 0));
+        stock.setUpdatedAt(now);
+        stockMapper.updateById(stock);
+
+        StockMovement movement = new StockMovement();
+        movement.setSkuId(request.getSkuId());
+        movement.setWarehouseId(request.getWarehouseId());
+        movement.setChangeType("SALES_OUT");
+        movement.setQuantity(-qty);
+        movement.setBeforeQty(before);
+        movement.setAfterQty(before - qty);
+        movement.setSourceType("SALES_ORDER");
+        movement.setSourceNo("SO" + now.format(NO_FMT) + ThreadLocalRandom.current().nextInt(100, 1000));
+        movement.setRemark(request.getRemark() == null || request.getRemark().isBlank() ? "模拟店铺销售出库" : request.getRemark().trim());
+        movement.setCreatedAt(now);
+        stockMovementMapper.insert(movement);
+
+        // 可卖状态由库存派生：所有仓总可用归零 → 不可卖，并新建断货记录
+        if (totalAvailable(request.getSkuId()) <= 0) {
+            if (!Boolean.FALSE.equals(sku.getSellable())) {
+                sku.setSellable(false);
+                sku.setUpdatedAt(now);
+                skuMapper.updateById(sku);
+            }
+            Long openCount = shortageTicketMapper.selectCount(new LambdaQueryWrapper<ShortageTicket>()
+                    .eq(ShortageTicket::getSkuId, request.getSkuId())
+                    .eq(ShortageTicket::getStatus, "OPEN"));
+            if (openCount == null || openCount == 0) {
+                ShortageTicket ticket = new ShortageTicket();
+                ticket.setSkuId(request.getSkuId());
+                ticket.setStartAt(now);
+                ticket.setStatus("OPEN");
+                ticket.setRemark("店铺断货（销售出库耗尽库存）");
+                shortageTicketMapper.insert(ticket);
+            }
+        }
+    }
+
+    /** 某 SKU 所有仓库可用数量合计 */
+    private int totalAvailable(Long skuId) {
+        List<Stock> stocks = stockMapper.selectList(new LambdaQueryWrapper<Stock>().eq(Stock::getSkuId, skuId));
+        int total = 0;
+        for (Stock stock : stocks) {
+            total += nvl(stock.getAvailable());
+        }
+        return total;
+    }
+
     private int nvl(Integer v) {
         return v == null ? 0 : v;
+    }
+
+    /** 维护库存表的在途数（记在 SKU 的第一条库存记录上），不会减成负数 */
+    private void adjustInTransit(Long skuId, int delta) {
+        List<Stock> rows = stockMapper.selectList(new LambdaQueryWrapper<Stock>()
+                .eq(Stock::getSkuId, skuId).orderByAsc(Stock::getId).last("LIMIT 1"));
+        if (rows.isEmpty()) {
+            return;
+        }
+        Stock stock = rows.get(0);
+        stock.setInTransit(Math.max(nvl(stock.getInTransit()) + delta, 0));
+        stock.setUpdatedAt(LocalDateTime.now());
+        stockMapper.updateById(stock);
     }
 }

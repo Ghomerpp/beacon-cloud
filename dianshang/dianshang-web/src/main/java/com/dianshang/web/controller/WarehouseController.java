@@ -4,6 +4,7 @@ import com.dianshang.common.Result;
 import com.dianshang.domain.dto.warehouse.ArrivalBatchDetailView;
 import com.dianshang.domain.dto.warehouse.CheckBatchRequest;
 import com.dianshang.domain.dto.warehouse.CreateArrivalBatchRequest;
+import com.dianshang.domain.dto.warehouse.SalesOutRequest;
 import com.dianshang.domain.dto.warehouse.StockView;
 import com.dianshang.domain.entity.StockMovement;
 import com.dianshang.domain.entity.Warehouse;
@@ -66,5 +67,12 @@ public class WarehouseController {
     @GetMapping("/movements")
     public Result<List<StockMovement>> listMovements(@RequestParam(required = false) Long skuId) {
         return Result.ok(warehouseService.listMovements(skuId));
+    }
+
+    /** 模拟店铺销售出库（扣库存、可卖/断货联动） */
+    @PostMapping("/sales-out")
+    public Result<Void> salesOut(@RequestBody SalesOutRequest request) {
+        warehouseService.salesOut(request);
+        return Result.ok();
     }
 }

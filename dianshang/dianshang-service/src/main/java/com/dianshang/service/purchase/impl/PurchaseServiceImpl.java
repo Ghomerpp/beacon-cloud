@@ -26,6 +26,8 @@ import com.dianshang.domain.mapper.SkuMapper;
 import com.dianshang.domain.mapper.SkuSourceMapper;
 import com.dianshang.domain.mapper.StockMapper;
 import com.dianshang.domain.mapper.SupplierMapper;
+import com.dianshang.domain.mapper.WarehouseMapper;
+import com.dianshang.domain.entity.Warehouse;
 import com.dianshang.service.platform.Platform1688Client;
 import com.dianshang.service.purchase.PurchaseService;
 import org.springframework.stereotype.Service;
@@ -36,7 +38,9 @@ import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 
 @Service
@@ -54,6 +58,7 @@ public class PurchaseServiceImpl implements PurchaseService {
     private final PurchaseOrderItemMapper purchaseOrderItemMapper;
     private final Platform1688Client platform1688Client;
     private final ArrivalBatchMapper arrivalBatchMapper;
+    private final WarehouseMapper warehouseMapper;
 
     public PurchaseServiceImpl(SupplierMapper supplierMapper,
                                SkuMapper skuMapper,
@@ -64,7 +69,8 @@ public class PurchaseServiceImpl implements PurchaseService {
                                PurchaseOrderMapper purchaseOrderMapper,
                                PurchaseOrderItemMapper purchaseOrderItemMapper,
                                Platform1688Client platform1688Client,
-                               ArrivalBatchMapper arrivalBatchMapper) {
+                               ArrivalBatchMapper arrivalBatchMapper,
+                               WarehouseMapper warehouseMapper) {
         this.supplierMapper = supplierMapper;
         this.skuMapper = skuMapper;
         this.skuSourceMapper = skuSourceMapper;
@@ -75,6 +81,7 @@ public class PurchaseServiceImpl implements PurchaseService {
         this.purchaseOrderItemMapper = purchaseOrderItemMapper;
         this.platform1688Client = platform1688Client;
         this.arrivalBatchMapper = arrivalBatchMapper;
+        this.warehouseMapper = warehouseMapper;
     }
 
     @Override
@@ -96,17 +103,28 @@ public class PurchaseServiceImpl implements PurchaseService {
     @Transactional
     public int scanAndCreateNeeds() {
         List<Sku> skus = skuMapper.selectList(new LambdaQueryWrapper<Sku>().eq(Sku::getStatus, "ACTIVE"));
+        // 在途量：未结采购单（已下单/已支付/部分到货）中 采购数-已到货 按 SKU 汇总，防止重复采购
+        Map<Long, Integer> inTransitBySku = calcInTransitBySku();
         int created = 0;
         for (Sku sku : skus) {
+            int safety = sku.getSafetyStock() == null ? 0 : sku.getSafetyStock();
+            if (safety <= 0) {
+                continue;
+            }
+            // 已有在途采购的 SKU 不重复生成需求
+            int inTransit = inTransitBySku.getOrDefault(sku.getId(), 0);
+            if (inTransit > 0) {
+                continue;
+            }
             List<Stock> stocks = stockMapper.selectList(
                     new LambdaQueryWrapper<Stock>().eq(Stock::getSkuId, sku.getId()));
             int available = stocks.stream().mapToInt(s -> s.getAvailable() == null ? 0 : s.getAvailable()).sum();
-            int safety = sku.getSafetyStock() == null ? 0 : sku.getSafetyStock();
+            int effective = available + inTransit;
 
             String reason;
-            if (available <= 0) {
+            if (effective <= 0) {
                 reason = "SHORTAGE";
-            } else if (available < safety) {
+            } else if (effective < safety) {
                 reason = "LOW_STOCK";
             } else {
                 continue;
@@ -124,7 +142,7 @@ public class PurchaseServiceImpl implements PurchaseService {
             need.setSkuId(sku.getId());
             need.setCurrentStock(available);
             need.setSafetyStock(safety);
-            need.setSuggestQty(Math.max(safety * 2 - available, Math.max(safety, 1)));
+            need.setSuggestQty(Math.max(safety * 2 - effective, Math.max(safety, 1)));
             need.setReason(reason);
             need.setStatus("OPEN");
             need.setCreatedAt(LocalDateTime.now());
@@ -132,6 +150,61 @@ public class PurchaseServiceImpl implements PurchaseService {
             created++;
         }
         return created;
+    }
+
+    /** 按 SKU 汇总在途数量：未结采购单（已下单/已支付/部分到货）每行 采购数 - 已到货 */
+    private Map<Long, Integer> calcInTransitBySku() {
+        Map<Long, Integer> map = new HashMap<>();
+        List<PurchaseOrder> openOrders = purchaseOrderMapper.selectList(new LambdaQueryWrapper<PurchaseOrder>()
+                .in(PurchaseOrder::getStatus, "ORDERED", "PAID", "PARTIAL"));
+        if (openOrders.isEmpty()) {
+            return map;
+        }
+        List<Long> poIds = new ArrayList<>();
+        for (PurchaseOrder po : openOrders) {
+            poIds.add(po.getId());
+        }
+        List<PurchaseOrderItem> items = purchaseOrderItemMapper.selectList(
+                new LambdaQueryWrapper<PurchaseOrderItem>().in(PurchaseOrderItem::getPoId, poIds));
+        for (PurchaseOrderItem item : items) {
+            int remaining = nvl(item.getQuantity()) - nvl(item.getReceivedQty());
+            if (remaining > 0) {
+                map.merge(item.getSkuId(), remaining, Integer::sum);
+            }
+        }
+        return map;
+    }
+
+    /** 维护库存表的在途数（记在 SKU 的第一条库存记录上，SKU 级口径），不会减成负数 */
+    private void adjustInTransit(Long skuId, int delta) {
+        List<Stock> rows = stockMapper.selectList(new LambdaQueryWrapper<Stock>()
+                .eq(Stock::getSkuId, skuId).orderByAsc(Stock::getId).last("LIMIT 1"));
+        Stock stock;
+        if (rows.isEmpty()) {
+            List<Warehouse> warehouses = warehouseMapper.selectList(new LambdaQueryWrapper<Warehouse>()
+                    .orderByAsc(Warehouse::getId).last("LIMIT 1"));
+            if (warehouses.isEmpty()) {
+                return;
+            }
+            stock = new Stock();
+            stock.setSkuId(skuId);
+            stock.setWarehouseId(warehouses.get(0).getId());
+            stock.setOnHand(0);
+            stock.setAvailable(0);
+            stock.setInTransit(Math.max(delta, 0));
+            stock.setUpdatedAt(LocalDateTime.now());
+            stockMapper.insert(stock);
+            return;
+        }
+        stock = rows.get(0);
+        int current = nvl(stock.getInTransit());
+        stock.setInTransit(Math.max(current + delta, 0));
+        stock.setUpdatedAt(LocalDateTime.now());
+        stockMapper.updateById(stock);
+    }
+
+    private int nvl(Integer v) {
+        return v == null ? 0 : v;
     }
 
     @Override
@@ -271,6 +344,13 @@ public class PurchaseServiceImpl implements PurchaseService {
         po.setStatus("ORDERED");
         po.setUpdatedAt(LocalDateTime.now());
         purchaseOrderMapper.updateById(po);
+
+        // 下单后记入在途：在途 = 采购数（随到货入库逐批扣减）
+        List<PurchaseOrderItem> items = purchaseOrderItemMapper.selectList(
+                new LambdaQueryWrapper<PurchaseOrderItem>().eq(PurchaseOrderItem::getPoId, po.getId()));
+        for (PurchaseOrderItem item : items) {
+            adjustInTransit(item.getSkuId(), nvl(item.getQuantity()));
+        }
         return buildDetail(po);
     }
 
@@ -294,7 +374,7 @@ public class PurchaseServiceImpl implements PurchaseService {
 
     @Override
     @Transactional
-    public PurchaseOrderDetailView finishReceiving(Long poId) {
+    public PurchaseOrderDetailView finishReceiving(Long poId, Integer supplierClaimedQty) {
         PurchaseOrder po = requireOrder(poId);
         if (!"PAID".equals(po.getStatus()) && !"PARTIAL".equals(po.getStatus())) {
             throw new BusinessException("仅「已支付」或「部分到货」状态的采购单可以确认收货结束");
@@ -305,9 +385,41 @@ public class PurchaseServiceImpl implements PurchaseService {
         if (pendingBatches != null && pendingBatches > 0) {
             throw new BusinessException("还有未完成质检或入库的到货批次，请先处理");
         }
-        po.setStatus("RECEIVED");
+
+        List<PurchaseOrderItem> items = purchaseOrderItemMapper.selectList(
+                new LambdaQueryWrapper<PurchaseOrderItem>().eq(PurchaseOrderItem::getPoId, po.getId()));
+        int totalOrdered = 0;
+        int totalReceived = 0;
+        boolean allDone = !items.isEmpty();
+        for (PurchaseOrderItem item : items) {
+            totalOrdered += nvl(item.getQuantity());
+            totalReceived += nvl(item.getReceivedQty());
+            if (nvl(item.getReceivedQty()) < nvl(item.getQuantity())) {
+                allDone = false;
+            }
+        }
+        // 供应商/采购申报已发数：不填默认等于采购总数；不能小于仓库实收数
+        int claimed = supplierClaimedQty == null ? totalOrdered : supplierClaimedQty;
+        if (claimed < 0) {
+            throw new BusinessException("申报已发数量不能为负数");
+        }
+        if (claimed < totalReceived) {
+            throw new BusinessException("供应商申报已发数(" + claimed + ")不能小于仓库实收数(" + totalReceived + ")");
+        }
+
+        // 全部收齐 → RECEIVED(已收齐)；存在未发 → SHORT_CLOSED(短收结束)
+        po.setSupplierClaimedQty(claimed);
+        po.setStatus(allDone ? "RECEIVED" : "SHORT_CLOSED");
         po.setUpdatedAt(LocalDateTime.now());
         purchaseOrderMapper.updateById(po);
+
+        // 收货结束时，把剩余未到的在途量清零（记为未发）
+        for (PurchaseOrderItem item : items) {
+            int remaining = nvl(item.getQuantity()) - nvl(item.getReceivedQty());
+            if (remaining > 0) {
+                adjustInTransit(item.getSkuId(), -remaining);
+            }
+        }
         return buildDetail(po);
     }
 

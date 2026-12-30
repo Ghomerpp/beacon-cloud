@@ -13,9 +13,29 @@ public class ReconciliationDetailView {
     private Reconciliation reconciliation;
     private String poNo;
     private String shopName;
+    /** 供应商/采购申报已发数量 */
+    private Integer supplierClaimedQty;
+    /** 采购单状态（RECEIVED 已收齐 / SHORT_CLOSED 短收结束） */
+    private String poStatus;
     /** 已付款时对应的付款记录 */
     private Payment payment;
     private List<ReconciliationItemView> items;
+
+    public Integer getSupplierClaimedQty() {
+        return supplierClaimedQty;
+    }
+
+    public void setSupplierClaimedQty(Integer supplierClaimedQty) {
+        this.supplierClaimedQty = supplierClaimedQty;
+    }
+
+    public String getPoStatus() {
+        return poStatus;
+    }
+
+    public void setPoStatus(String poStatus) {
+        this.poStatus = poStatus;
+    }
 
     public Reconciliation getReconciliation() {
         return reconciliation;

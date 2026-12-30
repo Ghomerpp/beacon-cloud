@@ -51,7 +51,7 @@ public class ReconciliationItem {
     /** 差异类型：NONE/DAMAGED/MISSING/MIXED */
     private String diffType;
 
-    /** 处理方式：DEDUCT(扣减不付)/CLAIM(索赔/补发) */
+    /** 处理方式(仅跟进标记，不影响金额)：DEDUCT(扣减不付)/CLAIM(标记索赔) */
     private String handleWay;
 
     /** 备注 */
