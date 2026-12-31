@@ -14,6 +14,17 @@ public class CreateSkuFromOfferRequest {
     /** 安全库存（不填默认 0，避免批量建档后触发大量低库存预警） */
     private Integer safetyStock;
 
+    /** 同一货源重复建档：true 表示即使已建档也再新建一个 SKU */
+    private Boolean force;
+
+    public Boolean getForce() {
+        return force;
+    }
+
+    public void setForce(Boolean force) {
+        this.force = force;
+    }
+
     public String getOfferId() {
         return offerId;
     }

@@ -37,6 +37,9 @@ public class PurchaseOrder {
     /** 供应商/采购申报已发数量(收货结束时填写) */
     private Integer supplierClaimedQty;
 
+    /** 快递单号(支付后模拟生成) */
+    private String logisticsNo;
+
     /** 创建人 */
     private Long createdBy;
 
@@ -117,6 +120,14 @@ public class PurchaseOrder {
 
     public void setSupplierClaimedQty(Integer supplierClaimedQty) {
         this.supplierClaimedQty = supplierClaimedQty;
+    }
+
+    public String getLogisticsNo() {
+        return logisticsNo;
+    }
+
+    public void setLogisticsNo(String logisticsNo) {
+        this.logisticsNo = logisticsNo;
     }
 
     public Long getCreatedBy() {

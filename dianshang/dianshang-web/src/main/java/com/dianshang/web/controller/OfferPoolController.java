@@ -26,15 +26,17 @@ public class OfferPoolController {
 
     @GetMapping("/pool")
     public Result<OfferPoolPage> list(@RequestParam(required = false) String keyword,
+                                      @RequestParam(required = false) String offerId,
                                       @RequestParam(defaultValue = "false") boolean onlyUnbound,
                                       @RequestParam(defaultValue = "1") int page,
                                       @RequestParam(defaultValue = "20") int size) {
-        return Result.ok(offerPoolService.list(keyword, onlyUnbound, page, size));
+        return Result.ok(offerPoolService.list(keyword, offerId, onlyUnbound, page, size));
     }
 
     @PostMapping("/pool/create-sku")
     public Result<SkuView> createSku(@RequestBody CreateSkuFromOfferRequest request) {
-        return Result.ok(offerPoolService.createSku(request.getOfferId(), request.getName(), request.getSafetyStock()));
+        return Result.ok(offerPoolService.createSku(request.getOfferId(), request.getName(), request.getSafetyStock(),
+                Boolean.TRUE.equals(request.getForce())));
     }
 
     @PostMapping("/pool/batch-create")

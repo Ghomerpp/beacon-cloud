@@ -18,6 +18,15 @@
       <el-table-column prop="paidAt" label="付款时间" width="180" />
       <el-table-column prop="remark" label="备注" />
     </el-table>
+    <div style="display: flex; justify-content: flex-end; margin-top: 12px">
+      <el-pagination
+        v-model:current-page="page"
+        :page-size="size"
+        :total="total"
+        layout="total, prev, pager, next, jumper"
+        @current-change="load"
+      />
+    </div>
   </el-card>
 </template>
 
@@ -27,9 +36,14 @@ import http from '../api/http'
 import { MONEY } from '../utils/labels'
 
 const list = ref([])
+const page = ref(1)
+const total = ref(0)
+const size = 10
 
 async function load() {
-  list.value = await http.get('/finance/payments')
+  const r = await http.get('/finance/payments', { params: { page: page.value, size } })
+  list.value = r.records || []
+  total.value = r.total || 0
 }
 
 onMounted(load)

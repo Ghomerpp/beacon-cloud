@@ -72,13 +72,16 @@ public class OfferPoolServiceImpl implements OfferPoolService {
     }
 
     @Override
-    public OfferPoolPage list(String keyword, boolean onlyUnbound, int page, int size) {
+    public OfferPoolPage list(String keyword, String offerId, boolean onlyUnbound, int page, int size) {
         int safePage = Math.max(page, 1);
         int safeSize = Math.min(Math.max(size, 1), 100);
 
         LambdaQueryWrapper<Offer1688> qw = new LambdaQueryWrapper<>();
         if (keyword != null && !keyword.isBlank()) {
             qw.like(Offer1688::getTitle, keyword.trim());
+        }
+        if (offerId != null && !offerId.isBlank()) {
+            qw.eq(Offer1688::getOfferId, offerId.trim());
         }
         if (onlyUnbound) {
             qw.notInSql(Offer1688::getOfferId, "SELECT offer_id FROM sku_source WHERE status = 'ACTIVE'");
@@ -139,7 +142,7 @@ public class OfferPoolServiceImpl implements OfferPoolService {
 
     @Override
     @Transactional
-    public SkuView createSku(String offerId, String name, Integer safetyStock) {
+    public SkuView createSku(String offerId, String name, Integer safetyStock, boolean force) {
         if (offerId == null || offerId.isBlank()) {
             throw new BusinessException("缺少 1688 商品ID");
         }
@@ -158,7 +161,7 @@ public class OfferPoolServiceImpl implements OfferPoolService {
         Long bound = skuSourceMapper.selectCount(new LambdaQueryWrapper<SkuSource>()
                 .eq(SkuSource::getOfferId, offerId)
                 .eq(SkuSource::getStatus, "ACTIVE"));
-        if (bound != null && bound > 0) {
+        if (bound != null && bound > 0 && !force) {
             Sku exist = findSkuByOffer(offerId);
             throw new BusinessException("该 1688 商品已建档为 " + (exist == null ? "SKU" : exist.getSkuCode()) + "，无需重复建档");
         }
@@ -231,7 +234,7 @@ public class OfferPoolServiceImpl implements OfferPoolService {
         BatchCreateSkuResult result = new BatchCreateSkuResult();
         for (Offer1688 offer : candidates) {
             try {
-                createSku(offer.getOfferId(), null, 0);
+                createSku(offer.getOfferId(), null, 0, false);
                 result.setCreated(result.getCreated() + 1);
             } catch (Exception e) {
                 result.setFailed(result.getFailed() + 1);

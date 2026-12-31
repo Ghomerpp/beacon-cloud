@@ -54,6 +54,10 @@ public class AuthInterceptor implements HandlerInterceptor {
         }
         request.setAttribute(ATTR_USER, user);
 
+        // 老板拥有全部操作权限，跳过角色校验
+        if ("BOSS".equals(user.getRole())) {
+            return true;
+        }
         Set<String> required = requiredRoles(method, uri);
         if (required != null && !required.contains(user.getRole())) {
             writeJson(response, 403, Result.fail(403, "当前角色无此操作权限"));
@@ -64,6 +68,18 @@ public class AuthInterceptor implements HandlerInterceptor {
 
     /** 返回允许的角色集合；null 表示登录即可 */
     private Set<String> requiredRoles(String method, String uri) {
+        if ("PUT".equalsIgnoreCase(method)) {
+            if (uri.matches("/api/product/skus/\\d+")) {
+                return Set.of("WAREHOUSE", "BOSS");
+            }
+            if (uri.matches("/api/warehouse/batches/\\d+")) {
+                return Set.of("WAREHOUSE", "BOSS");
+            }
+            if (uri.matches("/api/purchase/orders/\\d+")) {
+                return PURCHASER;
+            }
+            return null;
+        }
         if (!"POST".equalsIgnoreCase(method)) {
             return null;
         }
@@ -74,9 +90,6 @@ public class AuthInterceptor implements HandlerInterceptor {
             return FINANCE;
         }
         if (uri.matches("/api/finance/reconciliations/\\d+/items/\\d+/handle")) {
-            return FINANCE;
-        }
-        if (uri.equals("/api/finance/reconciliations")) {
             return FINANCE;
         }
         if (uri.matches("/api/purchase/orders/\\d+/finish-receiving")) {

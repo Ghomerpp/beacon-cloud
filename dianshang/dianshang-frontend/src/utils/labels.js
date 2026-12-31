@@ -23,6 +23,12 @@ export const BATCH_STATUS = {
   STORED: { text: '已入库', type: 'success' }
 }
 
+// 仓库「待收货订单」的状态口径：支付后=未收齐，部分到货仍属未收齐
+export const PENDING_PO_STATUS = {
+  PAID: { text: '未收齐', type: 'warning' },
+  PARTIAL: { text: '部分到货（未收齐）', type: 'warning' }
+}
+
 export const RECON_STATUS = {
   PENDING: { text: '待老板确认', type: 'warning' },
   CONFIRMED: { text: '已确认待付', type: 'primary' },

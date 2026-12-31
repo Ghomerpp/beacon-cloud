@@ -27,8 +27,8 @@
         <div style="display: flex; justify-content: space-between; align-items: center">
           <span>{{ detail.batch.status === 'ARRIVED' ? '质检：填写本批合格数 / 破损数（合格 + 破损 = 到货数）' : '收货质检明细' }}</span>
           <div>
-            <el-button v-if="auth.role === 'WAREHOUSE' && detail.batch.status === 'ARRIVED'" type="primary" :loading="submitting" @click="submitCheck">提交质检</el-button>
-            <el-button v-if="auth.role === 'WAREHOUSE' && detail.batch.status === 'CHECKED'" type="success" :loading="submitting" @click="doInbound">确认入库</el-button>
+            <el-button v-if="['WAREHOUSE', 'BOSS'].includes(auth.role) && detail.batch.status === 'ARRIVED'" type="primary" :loading="submitting" @click="submitCheck">提交质检</el-button>
+            <el-button v-if="['WAREHOUSE', 'BOSS'].includes(auth.role) && detail.batch.status === 'CHECKED'" type="success" :loading="submitting" @click="doInbound">确认入库</el-button>
           </div>
         </div>
       </template>
@@ -82,7 +82,7 @@ const detail = ref(null)
 const rows = ref([])
 const submitting = ref(false)
 
-const editable = computed(() => auth.role === 'WAREHOUSE' && detail.value?.batch.status === 'ARRIVED')
+const editable = computed(() => ['WAREHOUSE', 'BOSS'].includes(auth.role) && detail.value?.batch.status === 'ARRIVED')
 
 async function load() {
   detail.value = await http.get('/warehouse/batches/' + route.params.id)

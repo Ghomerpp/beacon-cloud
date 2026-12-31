@@ -2,6 +2,7 @@ package com.dianshang.service.finance.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.dianshang.common.BusinessException;
+import com.dianshang.domain.dto.common.PageResult;
 import com.dianshang.domain.dto.finance.ReconciliationDetailView;
 import com.dianshang.domain.dto.finance.ReconciliationItemView;
 import com.dianshang.domain.entity.Payment;
@@ -152,18 +153,21 @@ public class FinanceServiceImpl implements FinanceService {
     }
 
     @Override
-    public List<ReconciliationDetailView> list(String status) {
-        LambdaQueryWrapper<Reconciliation> qw = new LambdaQueryWrapper<Reconciliation>()
-                .orderByDesc(Reconciliation::getId);
+    public PageResult<ReconciliationDetailView> list(String status, int page, int size) {
+        int safePage = Math.max(page, 1);
+        int safeSize = Math.min(Math.max(size, 1), 100);
+        LambdaQueryWrapper<Reconciliation> qw = new LambdaQueryWrapper<>();
         if (status != null && !status.isBlank()) {
             qw.eq(Reconciliation::getStatus, status);
         }
+        Long total = reconciliationMapper.selectCount(qw);
+        qw.orderByDesc(Reconciliation::getId).last("LIMIT " + (safePage - 1) * safeSize + "," + safeSize);
         List<Reconciliation> list = reconciliationMapper.selectList(qw);
         List<ReconciliationDetailView> views = new ArrayList<>();
         for (Reconciliation recon : list) {
             views.add(buildDetail(recon));
         }
-        return views;
+        return new PageResult<>(total == null ? 0 : total, views);
     }
 
     @Override
@@ -233,8 +237,14 @@ public class FinanceServiceImpl implements FinanceService {
     }
 
     @Override
-    public List<Payment> listPayments() {
-        return paymentMapper.selectList(new LambdaQueryWrapper<Payment>().orderByDesc(Payment::getId));
+    public PageResult<Payment> listPayments(int page, int size) {
+        int safePage = Math.max(page, 1);
+        int safeSize = Math.min(Math.max(size, 1), 100);
+        Long total = paymentMapper.selectCount(new LambdaQueryWrapper<Payment>());
+        List<Payment> payments = paymentMapper.selectList(new LambdaQueryWrapper<Payment>()
+                .orderByDesc(Payment::getId)
+                .last("LIMIT " + (safePage - 1) * safeSize + "," + safeSize));
+        return new PageResult<>(total == null ? 0 : total, payments);
     }
 
     private Reconciliation requireRecon(Long reconId) {

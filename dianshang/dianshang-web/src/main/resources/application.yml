@@ -25,6 +25,14 @@ spring:
   jackson:
     time-zone: Asia/Shanghai
     date-format: yyyy-MM-dd HH:mm:ss
+  # Redis：缓存登录 token（后端重启不掉登录态）；连不上时自动退回内存兜底
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      database: ${REDIS_DATABASE:0}
+      timeout: 2s
   servlet:
     multipart:
       max-file-size: 10MB
@@ -43,6 +51,8 @@ mybatis-plus:
 # 本地数据目录：存放采集 JSON、商品图片等
 dianshang:
   data-dir: ${DIANSHANG_DATA_DIR:data}
+  # 二级密码：商品与货源编辑时修改库存需要校验（可用环境变量覆盖）
+  secondary-password: ${DIANSHANG_SECONDARY_PASSWORD:admin2}
 
 # 智谱 AI：视觉模型看图 + 文本向量（Key 在 application-local.yml 或环境变量里配）
 zhipu:

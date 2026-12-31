@@ -6,7 +6,7 @@
           <span>对账单 {{ detail.reconciliation.reconNo }}</span>
           <div style="display: flex; gap: 8px">
             <el-button v-if="auth.role === 'BOSS' && detail.reconciliation.status === 'PENDING'" type="primary" :loading="submitting" @click="confirmRecon">确认对账单</el-button>
-            <el-button v-if="auth.role === 'FINANCE' && detail.reconciliation.status === 'CONFIRMED'" type="success" :loading="submitting" @click="payRecon">确认付款</el-button>
+            <el-button v-if="['FINANCE', 'BOSS'].includes(auth.role) && detail.reconciliation.status === 'CONFIRMED'" type="success" :loading="submitting" @click="payRecon">确认付款</el-button>
             <el-button size="small" @click="$router.push('/finance/reconciliations')">返回列表</el-button>
           </div>
         </div>
@@ -69,7 +69,7 @@
         </el-table-column>
         <el-table-column label="处理方式" width="150">
           <template #default="{ row }">
-            <el-select v-if="auth.role === 'FINANCE' && detail.reconciliation.status === 'PENDING' && row.diffType !== 'NONE'"
+            <el-select v-if="['FINANCE', 'BOSS'].includes(auth.role) && detail.reconciliation.status === 'PENDING' && row.diffType !== 'NONE'"
               :model-value="row.handleWay" size="small" style="width: 120px"
               @change="(v) => updateHandle(row, v)">
               <el-option label="扣减不付" value="DEDUCT" />

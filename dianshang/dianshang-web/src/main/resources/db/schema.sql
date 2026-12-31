@@ -157,6 +157,7 @@ CREATE TABLE IF NOT EXISTS purchase_order (
   total_amount DECIMAL(12,2) NOT NULL DEFAULT 0 COMMENT '采购单总金额',
   paid_amount DECIMAL(12,2) NOT NULL DEFAULT 0 COMMENT '1688订单已支付金额(模拟拉取)',
   supplier_claimed_qty INT DEFAULT NULL COMMENT '供应商/采购申报已发数量(收货结束时填写)',
+  logistics_no VARCHAR(64) DEFAULT NULL COMMENT '快递单号(支付后模拟生成)',
   created_by BIGINT DEFAULT NULL COMMENT '创建人',
   ordered_at DATETIME DEFAULT NULL COMMENT '1688下单时间',
   paid_at DATETIME DEFAULT NULL COMMENT '1688支付时间',

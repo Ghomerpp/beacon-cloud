@@ -2,9 +2,9 @@
   <el-card shadow="never">
     <template #header>
       <div style="display: flex; justify-content: space-between; align-items: center">
-        <span>断货/低库存预警与采购需求</span>
+        <span>待处理采购需求（断货/低库存预警，已下采购单的不再显示）</span>
         <div>
-          <el-button v-if="auth.role === 'PURCHASER'" type="warning" :loading="scanning" @click="scan">扫描断货/低库存生成需求</el-button>
+          <el-button v-if="['PURCHASER', 'BOSS'].includes(auth.role)" type="warning" :loading="scanning" @click="scan">扫描断货/低库存生成需求</el-button>
           <el-button size="small" @click="load">刷新</el-button>
         </div>
       </div>
@@ -43,12 +43,21 @@
       <el-table-column label="操作" width="110">
         <template #default="{ row }">
           <el-button
-            v-if="auth.role === 'PURCHASER' && row.status === 'OPEN' && row.defaultSource"
+            v-if="['PURCHASER', 'BOSS'].includes(auth.role) && row.status === 'OPEN' && row.defaultSource"
             type="primary" size="small"
             @click="openCreate(row)">发起采购</el-button>
         </template>
       </el-table-column>
     </el-table>
+    <div style="display: flex; justify-content: flex-end; margin-top: 12px">
+      <el-pagination
+        v-model:current-page="page"
+        :page-size="size"
+        :total="total"
+        layout="total, prev, pager, next, jumper"
+        @current-change="load"
+      />
+    </div>
 
     <el-dialog v-model="dialogVisible" title="生成采购单" width="480px">
       <el-form label-width="90px">
@@ -82,6 +91,9 @@ import { MONEY, NEED_REASON, NEED_STATUS } from '../utils/labels'
 const auth = useAuthStore()
 const router = useRouter()
 const list = ref([])
+const page = ref(1)
+const total = ref(0)
+const size = 10
 const scanning = ref(false)
 const dialogVisible = ref(false)
 const submitting = ref(false)
@@ -89,14 +101,22 @@ const current = ref(null)
 const form = reactive({ quantity: 10, remark: '' })
 
 async function load() {
-  list.value = await http.get('/purchase/needs')
+  const r = await http.get('/purchase/needs', { params: { status: 'OPEN', page: page.value, size } })
+  list.value = r.records || []
+  total.value = r.total || 0
 }
 
 async function scan() {
   scanning.value = true
   try {
-    const n = await http.post('/purchase/needs/scan')
-    ElMessage.success(n > 0 ? `新生成 ${n} 条采购需求` : '没有新的断货/低库存商品')
+    const r = await http.post('/purchase/needs/scan')
+    const created = r?.created || 0
+    const closed = r?.closed || 0
+    if (created === 0 && closed === 0) {
+      ElMessage.success('没有变化：当前待处理需求与库存状态一致')
+    } else {
+      ElMessage.success(`扫描完成：新生成 ${created} 条，自动关闭 ${closed} 条已不需要的需求`)
+    }
     await load()
   } finally {
     scanning.value = false

@@ -1,7 +1,7 @@
 package com.dianshang.web.controller;
 
 import com.dianshang.common.Result;
-import com.dianshang.domain.dto.finance.GenerateReconciliationRequest;
+import com.dianshang.domain.dto.common.PageResult;
 import com.dianshang.domain.dto.finance.ReconciliationDetailView;
 import com.dianshang.domain.dto.finance.UpdateHandleWayRequest;
 import com.dianshang.domain.entity.Payment;
@@ -26,14 +26,13 @@ public class FinanceController {
         this.financeService = financeService;
     }
 
-    @PostMapping("/reconciliations")
-    public Result<ReconciliationDetailView> generate(@RequestBody GenerateReconciliationRequest request) {
-        return Result.ok(financeService.generate(request.getPoId()));
-    }
+    // 对账单在采购单收货结束时自动生成，不再提供手动生成接口
 
     @GetMapping("/reconciliations")
-    public Result<List<ReconciliationDetailView>> list(@RequestParam(required = false) String status) {
-        return Result.ok(financeService.list(status));
+    public Result<PageResult<ReconciliationDetailView>> list(@RequestParam(required = false) String status,
+                                                             @RequestParam(defaultValue = "1") int page,
+                                                             @RequestParam(defaultValue = "10") int size) {
+        return Result.ok(financeService.list(status, page, size));
     }
 
     @GetMapping("/reconciliations/{id}")
@@ -59,7 +58,8 @@ public class FinanceController {
     }
 
     @GetMapping("/payments")
-    public Result<List<Payment>> listPayments() {
-        return Result.ok(financeService.listPayments());
+    public Result<PageResult<Payment>> listPayments(@RequestParam(defaultValue = "1") int page,
+                                                    @RequestParam(defaultValue = "10") int size) {
+        return Result.ok(financeService.listPayments(page, size));
     }
 }

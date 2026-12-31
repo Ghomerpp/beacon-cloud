@@ -2,6 +2,7 @@ package com.dianshang.service.warehouse.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.dianshang.common.BusinessException;
+import com.dianshang.domain.dto.common.PageResult;
 import com.dianshang.domain.dto.warehouse.ArrivalBatchDetailView;
 import com.dianshang.domain.dto.warehouse.CheckBatchItem;
 import com.dianshang.domain.dto.warehouse.CheckBatchRequest;
@@ -10,6 +11,7 @@ import com.dianshang.domain.dto.warehouse.CreateArrivalBatchRequest;
 import com.dianshang.domain.dto.warehouse.ReceiptItemView;
 import com.dianshang.domain.dto.warehouse.SalesOutRequest;
 import com.dianshang.domain.dto.warehouse.StockView;
+import com.dianshang.domain.dto.warehouse.UpdateArrivalBatchRequest;
 import com.dianshang.domain.entity.ArrivalBatch;
 import com.dianshang.domain.entity.InboundOrder;
 import com.dianshang.domain.entity.PurchaseOrder;
@@ -32,6 +34,7 @@ import com.dianshang.domain.mapper.StockMapper;
 import com.dianshang.domain.mapper.StockMovementMapper;
 import com.dianshang.domain.mapper.SupplierMapper;
 import com.dianshang.domain.mapper.WarehouseMapper;
+import com.dianshang.service.finance.FinanceService;
 import com.dianshang.service.warehouse.WarehouseService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -40,8 +43,10 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 
 @Service
@@ -60,6 +65,7 @@ public class WarehouseServiceImpl implements WarehouseService {
     private final StockMapper stockMapper;
     private final StockMovementMapper stockMovementMapper;
     private final ShortageTicketMapper shortageTicketMapper;
+    private final FinanceService financeService;
 
     public WarehouseServiceImpl(WarehouseMapper warehouseMapper,
                                 ArrivalBatchMapper arrivalBatchMapper,
@@ -71,7 +77,8 @@ public class WarehouseServiceImpl implements WarehouseService {
                                 SkuMapper skuMapper,
                                 StockMapper stockMapper,
                                 StockMovementMapper stockMovementMapper,
-                                ShortageTicketMapper shortageTicketMapper) {
+                                ShortageTicketMapper shortageTicketMapper,
+                                FinanceService financeService) {
         this.warehouseMapper = warehouseMapper;
         this.arrivalBatchMapper = arrivalBatchMapper;
         this.receiptItemMapper = receiptItemMapper;
@@ -83,6 +90,7 @@ public class WarehouseServiceImpl implements WarehouseService {
         this.stockMapper = stockMapper;
         this.stockMovementMapper = stockMovementMapper;
         this.shortageTicketMapper = shortageTicketMapper;
+        this.financeService = financeService;
     }
 
     @Override
@@ -147,6 +155,13 @@ public class WarehouseServiceImpl implements WarehouseService {
             if (reqItem.getArrivedQty() == null || reqItem.getArrivedQty() <= 0) {
                 throw new BusinessException("到货数量必须大于0");
             }
+            int damaged = nvl(reqItem.getDamagedQty());
+            if (damaged < 0) {
+                throw new BusinessException("损耗数量不能为负数");
+            }
+            if (damaged > reqItem.getArrivedQty()) {
+                throw new BusinessException("损耗数量(" + damaged + ")不能超过到货数量(" + reqItem.getArrivedQty() + ")");
+            }
             requestSumByPoItem.merge(reqItem.getPoItemId(), reqItem.getArrivedQty(), Integer::sum);
             int remaining = nvl(poItem.getQuantity())
                     - nvl(poItem.getReceivedQty())
@@ -156,42 +171,79 @@ public class WarehouseServiceImpl implements WarehouseService {
             }
         }
 
+        LocalDateTime now = LocalDateTime.now();
         ArrivalBatch batch = new ArrivalBatch();
-        batch.setBatchNo("AB" + LocalDateTime.now().format(NO_FMT) + ThreadLocalRandom.current().nextInt(100, 1000));
+        batch.setBatchNo("AB" + now.format(NO_FMT) + ThreadLocalRandom.current().nextInt(100, 1000));
         batch.setPoId(po.getId());
         batch.setWarehouseId(warehouse.getId());
-        batch.setStatus("ARRIVED");
-        batch.setLogisticsNo(request.getLogisticsNo());
-        batch.setArrivedAt(LocalDateTime.now());
-        batch.setCreatedAt(LocalDateTime.now());
+        // 登记到货时已录入到货数与损耗数，批次直接为已质检，等待入库
+        batch.setStatus("CHECKED");
+        // 快递单号：优先用请求传入的，否则用采购单上的快递单号
+        String logisticsNo = request.getLogisticsNo();
+        if (logisticsNo == null || logisticsNo.isBlank()) {
+            logisticsNo = po.getLogisticsNo();
+        }
+        batch.setLogisticsNo(logisticsNo);
+        batch.setArrivedAt(now);
+        batch.setCreatedAt(now);
         arrivalBatchMapper.insert(batch);
 
+        int qualifiedTotal = 0;
         for (CreateArrivalBatchItem reqItem : request.getItems()) {
+            int damaged = nvl(reqItem.getDamagedQty());
             ReceiptItem item = new ReceiptItem();
             item.setBatchId(batch.getId());
             item.setPoItemId(reqItem.getPoItemId());
             item.setSkuId(itemMap.get(reqItem.getPoItemId()).getSkuId());
             item.setArrivedQty(reqItem.getArrivedQty());
-            item.setQualifiedQty(0);
-            item.setDamagedQty(0);
+            item.setDamagedQty(damaged);
+            item.setQualifiedQty(reqItem.getArrivedQty() - damaged);
+            item.setCheckedAt(now);
             receiptItemMapper.insert(item);
+            qualifiedTotal += item.getQualifiedQty();
         }
 
+        // 登记清点完成即预生成入库单（待入库），确认入库时复用这张单、单号不变
+        InboundOrder inbound = new InboundOrder();
+        inbound.setInboundNo("IN" + now.format(NO_FMT) + ThreadLocalRandom.current().nextInt(100, 1000));
+        inbound.setBatchId(batch.getId());
+        inbound.setWarehouseId(warehouse.getId());
+        inbound.setTotalQty(qualifiedTotal);
+        inbound.setStatus("PENDING");
+        inbound.setCreatedAt(now);
+        inboundOrderMapper.insert(inbound);
+
         po.setStatus("PARTIAL");
-        po.setUpdatedAt(LocalDateTime.now());
+        po.setUpdatedAt(now);
         purchaseOrderMapper.updateById(po);
 
         return buildDetail(batch);
     }
 
     @Override
-    public List<ArrivalBatchDetailView> listBatches(Long poId) {
-        LambdaQueryWrapper<ArrivalBatch> qw = new LambdaQueryWrapper<ArrivalBatch>()
-                .orderByDesc(ArrivalBatch::getId);
+    public PageResult<ArrivalBatchDetailView> listBatches(Long poId, int page, int size) {
+        int safePage = Math.max(page, 1);
+        int safeSize = Math.min(Math.max(size, 1), 100);
+        LambdaQueryWrapper<ArrivalBatch> qw = new LambdaQueryWrapper<>();
         if (poId != null) {
             qw.eq(ArrivalBatch::getPoId, poId);
         }
+        Long total = arrivalBatchMapper.selectCount(qw);
+        qw.orderByDesc(ArrivalBatch::getId).last("LIMIT " + (safePage - 1) * safeSize + "," + safeSize);
         List<ArrivalBatch> batches = arrivalBatchMapper.selectList(qw);
+        List<ArrivalBatchDetailView> views = new ArrayList<>();
+        for (ArrivalBatch batch : batches) {
+            views.add(buildDetail(batch));
+        }
+        return new PageResult<>(total == null ? 0 : total, views);
+    }
+
+    @Override
+    public List<ArrivalBatchDetailView> listPendingInboundBatches() {
+        List<ArrivalBatch> batches = arrivalBatchMapper.selectList(new LambdaQueryWrapper<ArrivalBatch>()
+                .in(ArrivalBatch::getStatus, "ARRIVED", "CHECKED")
+                .orderByDesc(ArrivalBatch::getId)
+                .last("LIMIT 100"));
         List<ArrivalBatchDetailView> views = new ArrayList<>();
         for (ArrivalBatch batch : batches) {
             views.add(buildDetail(batch));
@@ -271,14 +323,26 @@ public class WarehouseServiceImpl implements WarehouseService {
         }
 
         LocalDateTime now = LocalDateTime.now();
-        InboundOrder inbound = new InboundOrder();
-        inbound.setInboundNo("IN" + now.format(NO_FMT) + ThreadLocalRandom.current().nextInt(100, 1000));
-        inbound.setBatchId(batch.getId());
-        inbound.setWarehouseId(batch.getWarehouseId());
-        inbound.setTotalQty(totalQty);
-        inbound.setStatus("STORED");
-        inbound.setCreatedAt(now);
-        inboundOrderMapper.insert(inbound);
+        InboundOrder inbound = inboundOrderMapper.selectOne(new LambdaQueryWrapper<InboundOrder>()
+                .eq(InboundOrder::getBatchId, batch.getId())
+                .last("LIMIT 1"));
+        if (inbound == null) {
+            inbound = new InboundOrder();
+            inbound.setInboundNo("IN" + now.format(NO_FMT) + ThreadLocalRandom.current().nextInt(100, 1000));
+            inbound.setBatchId(batch.getId());
+            inbound.setWarehouseId(batch.getWarehouseId());
+            inbound.setTotalQty(totalQty);
+            inbound.setStatus("STORED");
+            inbound.setCreatedAt(now);
+            inboundOrderMapper.insert(inbound);
+        } else {
+            // 复用登记时预生成的待入库单：单号不变，状态改为已入库
+            inbound.setWarehouseId(batch.getWarehouseId());
+            inbound.setTotalQty(totalQty);
+            inbound.setStatus("STORED");
+            inbound.setCreatedAt(now);
+            inboundOrderMapper.updateById(inbound);
+        }
 
         for (ReceiptItem item : items) {
             PurchaseOrderItem poItem = purchaseOrderItemMapper.selectById(item.getPoItemId());
@@ -373,15 +437,23 @@ public class WarehouseServiceImpl implements WarehouseService {
             }
             po.setUpdatedAt(now);
             purchaseOrderMapper.updateById(po);
+            if (allDone) {
+                // 全部收齐即收货结束 → 自动生成对账单（待老板确认）
+                financeService.generate(po.getId());
+            }
         }
 
         return buildDetail(batch);
     }
 
     @Override
-    public List<StockView> listStock() {
+    public PageResult<StockView> listStock(int page, int size) {
+        int safePage = Math.max(page, 1);
+        int safeSize = Math.min(Math.max(size, 1), 100);
+        Long total = stockMapper.selectCount(new LambdaQueryWrapper<Stock>());
         List<Stock> stocks = stockMapper.selectList(new LambdaQueryWrapper<Stock>()
-                .orderByAsc(Stock::getSkuId).orderByAsc(Stock::getWarehouseId));
+                .orderByAsc(Stock::getSkuId).orderByAsc(Stock::getWarehouseId)
+                .last("LIMIT " + (safePage - 1) * safeSize + "," + safeSize));
         List<StockView> views = new ArrayList<>();
         for (Stock stock : stocks) {
             StockView view = new StockView();
@@ -401,18 +473,136 @@ public class WarehouseServiceImpl implements WarehouseService {
             view.setInTransit(stock.getInTransit());
             views.add(view);
         }
-        return views;
+        return new PageResult<>(total == null ? 0 : total, views);
     }
 
     @Override
-    public List<StockMovement> listMovements(Long skuId) {
-        LambdaQueryWrapper<StockMovement> qw = new LambdaQueryWrapper<StockMovement>()
-                .orderByDesc(StockMovement::getId)
-                .last("LIMIT 200");
+    public PageResult<StockMovement> listMovements(Long skuId, int page, int size) {
+        int safePage = Math.max(page, 1);
+        int safeSize = Math.min(Math.max(size, 1), 100);
+        LambdaQueryWrapper<StockMovement> qw = new LambdaQueryWrapper<>();
         if (skuId != null) {
             qw.eq(StockMovement::getSkuId, skuId);
         }
-        return stockMovementMapper.selectList(qw);
+        Long total = stockMovementMapper.selectCount(qw);
+        qw.orderByDesc(StockMovement::getId).last("LIMIT " + (safePage - 1) * safeSize + "," + safeSize);
+        return new PageResult<>(total == null ? 0 : total, stockMovementMapper.selectList(qw));
+    }
+
+    @Override
+    @Transactional
+    public ArrivalBatchDetailView updateBatch(Long batchId, UpdateArrivalBatchRequest request) {
+        ArrivalBatch batch = requireBatch(batchId);
+        if (!"CHECKED".equals(batch.getStatus())) {
+            throw new BusinessException("仅「已质检未入库」的批次可以修改，已入库的批次不能再改");
+        }
+        if (request == null || request.getItems() == null || request.getItems().isEmpty()) {
+            throw new BusinessException("请填写到货明细");
+        }
+        PurchaseOrder po = purchaseOrderMapper.selectById(batch.getPoId());
+        if (po == null) {
+            throw new BusinessException("采购单不存在");
+        }
+        List<PurchaseOrderItem> poItems = purchaseOrderItemMapper.selectList(
+                new LambdaQueryWrapper<PurchaseOrderItem>().eq(PurchaseOrderItem::getPoId, po.getId()));
+        Map<Long, PurchaseOrderItem> poItemMap = new HashMap<>();
+        for (PurchaseOrderItem it : poItems) {
+            poItemMap.put(it.getId(), it);
+        }
+        // 其他未入库批次占用（不含本批次）
+        Map<Long, Integer> otherPendingByPoItem = new HashMap<>();
+        List<ArrivalBatch> pendingOthers = arrivalBatchMapper.selectList(new LambdaQueryWrapper<ArrivalBatch>()
+                .eq(ArrivalBatch::getPoId, batch.getPoId())
+                .in(ArrivalBatch::getStatus, "ARRIVED", "CHECKED")
+                .ne(ArrivalBatch::getId, batch.getId()));
+        if (!pendingOthers.isEmpty()) {
+            List<Long> otherIds = new ArrayList<>();
+            for (ArrivalBatch b : pendingOthers) {
+                otherIds.add(b.getId());
+            }
+            List<ReceiptItem> otherItems = receiptItemMapper.selectList(
+                    new LambdaQueryWrapper<ReceiptItem>().in(ReceiptItem::getBatchId, otherIds));
+            for (ReceiptItem other : otherItems) {
+                otherPendingByPoItem.merge(other.getPoItemId(), nvl(other.getArrivedQty()), Integer::sum);
+            }
+        }
+        List<ReceiptItem> items = receiptItemMapper.selectList(
+                new LambdaQueryWrapper<ReceiptItem>().eq(ReceiptItem::getBatchId, batch.getId()));
+        Map<Long, ReceiptItem> itemMap = new HashMap<>();
+        for (ReceiptItem it : items) {
+            itemMap.put(it.getId(), it);
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        Map<Long, Integer> reqSumByPoItem = new HashMap<>();
+        Set<Long> seen = new HashSet<>();
+        int totalArrived = 0;
+        int qualifiedTotal = 0;
+        for (UpdateArrivalBatchRequest.Item reqItem : request.getItems()) {
+            if (reqItem.getReceiptItemId() == null) {
+                throw new BusinessException("修改明细缺少行ID");
+            }
+            ReceiptItem item = itemMap.get(reqItem.getReceiptItemId());
+            if (item == null) {
+                throw new BusinessException("修改明细中的行不属于该批次");
+            }
+            if (!seen.add(reqItem.getReceiptItemId())) {
+                throw new BusinessException("修改明细存在重复行");
+            }
+            int arrived = reqItem.getArrivedQty() == null ? 0 : reqItem.getArrivedQty();
+            int damaged = reqItem.getDamagedQty() == null ? 0 : reqItem.getDamagedQty();
+            if (arrived < 0 || damaged < 0) {
+                throw new BusinessException("到货数量和损耗数量不能为负数");
+            }
+            if (damaged > arrived) {
+                throw new BusinessException("损耗数量(" + damaged + ")不能超过到货数量(" + arrived + ")");
+            }
+            PurchaseOrderItem poItem = poItemMap.get(item.getPoItemId());
+            if (poItem == null) {
+                throw new BusinessException("采购行不存在");
+            }
+            reqSumByPoItem.merge(item.getPoItemId(), arrived, Integer::sum);
+            int remaining = nvl(poItem.getQuantity()) - nvl(poItem.getReceivedQty())
+                    - otherPendingByPoItem.getOrDefault(item.getPoItemId(), 0);
+            if (reqSumByPoItem.get(item.getPoItemId()) > remaining) {
+                throw new BusinessException("到货数量超过该行剩余未到数量(" + Math.max(remaining, 0) + ")");
+            }
+            item.setArrivedQty(arrived);
+            item.setDamagedQty(damaged);
+            item.setQualifiedQty(arrived - damaged);
+            item.setCheckedAt(now);
+            receiptItemMapper.updateById(item);
+            totalArrived += arrived;
+            qualifiedTotal += arrived - damaged;
+        }
+        if (seen.size() != items.size()) {
+            throw new BusinessException("修改明细必须包含批次中的全部商品行");
+        }
+        if (totalArrived <= 0) {
+            throw new BusinessException("本批到货数量合计必须大于0");
+        }
+
+        if (request.getWarehouseId() != null) {
+            Warehouse warehouse = warehouseMapper.selectById(request.getWarehouseId());
+            if (warehouse == null) {
+                throw new BusinessException("仓库不存在");
+            }
+            batch.setWarehouseId(warehouse.getId());
+        }
+        if (request.getLogisticsNo() != null) {
+            batch.setLogisticsNo(request.getLogisticsNo().trim());
+        }
+        arrivalBatchMapper.updateById(batch);
+
+        // 同步刷新预生成的待入库单（单号不变）
+        InboundOrder inbound = inboundOrderMapper.selectOne(new LambdaQueryWrapper<InboundOrder>()
+                .eq(InboundOrder::getBatchId, batch.getId()).last("LIMIT 1"));
+        if (inbound != null && !"STORED".equals(inbound.getStatus())) {
+            inbound.setWarehouseId(batch.getWarehouseId());
+            inbound.setTotalQty(qualifiedTotal);
+            inboundOrderMapper.updateById(inbound);
+        }
+        return buildDetail(batch);
     }
 
     private ArrivalBatch requireBatch(Long batchId) {

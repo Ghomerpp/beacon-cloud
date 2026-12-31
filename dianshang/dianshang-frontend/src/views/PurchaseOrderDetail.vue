@@ -1,13 +1,25 @@
 <template>
   <div v-if="detail">
+    <el-alert v-if="['RECEIVED', 'SHORT_CLOSED'].includes(detail.order.status)" type="warning" :closable="false" style="margin-bottom: 12px">
+      <template #title>
+        <span>收货已结束（{{ PO_STATUS[detail.order.status]?.text }}），对账单已自动生成（待老板确认）→ 老板到「采购对账」确认后，财务付款，采购单会自动变为「已对账结算」。</span>
+        <el-button v-if="auth.role === 'BOSS'" size="small" type="primary" style="margin-left: 8px" @click="$router.push('/finance/reconciliations')">去采购对账</el-button>
+        <span v-if="auth.role === 'PURCHASER'" style="color: #909399; margin-left: 8px">（待老板确认后财务付款）</span>
+      </template>
+    </el-alert>
+    <el-alert v-if="detail.order.status === 'SETTLED'" type="success" :closable="false" style="margin-bottom: 12px"
+      title="已对账结算完成：财务已按实收合格数付款，本采购单流程已结案。" />
+
     <el-card shadow="never" style="margin-bottom: 12px">
       <template #header>
         <div style="display: flex; justify-content: space-between; align-items: center">
           <span>采购单 {{ detail.order.poNo }}</span>
           <div style="display: flex; gap: 8px">
-            <el-button v-if="auth.role === 'PURCHASER' && detail.order.status === 'DRAFT'" type="primary" size="small" @click="act('place', '1688 模拟下单')">1688 下单</el-button>
-            <el-button v-if="auth.role === 'PURCHASER' && detail.order.status === 'ORDERED'" type="warning" size="small" @click="act('sync', '同步 1688 订单（视为已支付）')">同步 1688 订单</el-button>
-            <el-button v-if="['PURCHASER', 'WAREHOUSE'].includes(auth.role) && ['PAID', 'PARTIAL'].includes(detail.order.status)" type="success" size="small" @click="act('finish-receiving', '确认收货结束')">确认收货结束</el-button>
+            <el-button v-if="['PURCHASER', 'BOSS'].includes(auth.role) && detail.order.status === 'DRAFT'" size="small" @click="openEdit">编辑采购单</el-button>
+            <el-button v-if="['PURCHASER', 'BOSS'].includes(auth.role) && detail.order.status === 'DRAFT'" type="primary" size="small" @click="act('place', '1688 模拟下单')">1688 下单</el-button>
+            <el-button v-if="['PURCHASER', 'BOSS'].includes(auth.role) && detail.order.status === 'ORDERED'" type="warning" size="small" @click="act('sync', '同步 1688 订单（视为已支付）')">同步 1688 订单</el-button>
+            <el-button v-if="['PURCHASER', 'BOSS'].includes(auth.role) && ['DRAFT', 'ORDERED'].includes(detail.order.status)" type="danger" plain size="small" @click="cancelOrder">取消采购单</el-button>
+            <el-button v-if="['PURCHASER', 'WAREHOUSE', 'BOSS'].includes(auth.role) && ['PAID', 'PARTIAL'].includes(detail.order.status)" type="success" size="small" @click="act('finish-receiving', '确认收货结束')">确认收货结束</el-button>
             <el-button size="small" @click="$router.push('/purchase/orders')">返回列表</el-button>
           </div>
         </div>
@@ -18,6 +30,7 @@
           <el-tag :type="PO_STATUS[detail.order.status]?.type">{{ PO_STATUS[detail.order.status]?.text || detail.order.status }}</el-tag>
         </el-descriptions-item>
         <el-descriptions-item label="1688 订单号">{{ detail.order.platformOrderNo || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="快递单号">{{ detail.order.logisticsNo || '-' }}</el-descriptions-item>
         <el-descriptions-item label="采购金额">{{ MONEY(detail.order.totalAmount) }}</el-descriptions-item>
         <el-descriptions-item label="1688 已付金额">{{ MONEY(detail.order.paidAmount) }}</el-descriptions-item>
         <el-descriptions-item label="创建时间">{{ detail.order.createdAt }}</el-descriptions-item>
@@ -81,11 +94,49 @@
         </el-table-column>
       </el-table>
     </el-card>
+
+    <el-dialog v-model="editVisible" title="编辑采购单（待下单）" width="760px">
+      <el-table :data="editRows" size="small" border>
+        <el-table-column label="商品" min-width="170">
+          <template #default="{ row }">{{ row.skuCode }} {{ row.skuName }}</template>
+        </el-table-column>
+        <el-table-column label="数量" width="130">
+          <template #default="{ row }">
+            <el-input-number v-model="row.quantity" :min="1" :step="1" step-strictly size="small" style="width: 110px" @change="onQtyChange(row)" />
+          </template>
+        </el-table-column>
+        <el-table-column label="单价（改它算金额）" width="170">
+          <template #default="{ row }">
+            <el-input-number v-model="row.unitPrice" :min="0" :precision="2" :step="0.5" size="small" style="width: 140px" @change="onUnitChange(row)" />
+          </template>
+        </el-table-column>
+        <el-table-column label="行金额/总价（改它算单价）" width="180">
+          <template #default="{ row }">
+            <el-input-number v-model="row.amount" :min="0" :precision="2" :step="1" size="small" style="width: 150px" @change="onAmountChange(row)" />
+          </template>
+        </el-table-column>
+      </el-table>
+      <div style="text-align: right; margin-top: 10px; font-weight: 600">
+        采购单总金额：<span style="color: #67c23a">{{ MONEY(editTotal) }}</span>
+      </div>
+      <el-form label-width="60px" style="margin-top: 12px">
+        <el-form-item label="备注">
+          <el-input v-model="editRemark" placeholder="选填" />
+        </el-form-item>
+      </el-form>
+      <div style="color: #909399; font-size: 12px">
+        联动规则：改单价或数量 → 自动算行金额；直接改行金额（总价）→ 按数量反推单价（四舍五入到分）；总金额 = 各行金额之和。
+      </div>
+      <template #footer>
+        <el-button @click="editVisible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="submitEdit">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import http from '../api/http'
@@ -96,11 +147,68 @@ const auth = useAuthStore()
 const route = useRoute()
 const detail = ref(null)
 const batches = ref([])
+const editVisible = ref(false)
+const saving = ref(false)
+const editRows = ref([])
+const editRemark = ref('')
+
+const editTotal = computed(() => editRows.value.reduce((s, r) => s + (Number(r.amount) || 0), 0))
+
+const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100
+function onQtyChange(row) {
+  row.quantity = row.quantity || 1
+  row.amount = round2((Number(row.unitPrice) || 0) * row.quantity)
+}
+function onUnitChange(row) {
+  row.unitPrice = Number(row.unitPrice) || 0
+  row.amount = round2(row.unitPrice * (row.quantity || 1))
+}
+function onAmountChange(row) {
+  if (!row.quantity) return
+  const a = Number(row.amount) || 0
+  row.unitPrice = round2(a / row.quantity)
+  row.amount = round2(row.unitPrice * row.quantity)
+}
+
+function openEdit() {
+  editRows.value = detail.value.items.map((it) => ({
+    id: it.id,
+    skuCode: it.skuCode,
+    skuName: it.skuName,
+    quantity: it.quantity,
+    unitPrice: Number(it.unitPrice),
+    amount: Number(it.amount)
+  }))
+  editRemark.value = detail.value.order.remark || ''
+  editVisible.value = true
+}
+
+async function submitEdit() {
+  for (const r of editRows.value) {
+    if (!r.quantity || r.quantity < 1) {
+      ElMessage.error('采购数量必须大于 0')
+      return
+    }
+  }
+  saving.value = true
+  try {
+    await http.put('/purchase/orders/' + detail.value.order.id, {
+      remark: editRemark.value,
+      items: editRows.value.map((r) => ({ id: r.id, quantity: r.quantity, unitPrice: r.unitPrice }))
+    })
+    ElMessage.success('采购单已保存')
+    editVisible.value = false
+    await load()
+  } finally {
+    saving.value = false
+  }
+}
 
 async function load() {
   const id = route.params.id
   detail.value = await http.get('/purchase/orders/' + id)
-  batches.value = await http.get('/warehouse/batches', { params: { poId: id } })
+  const r = await http.get('/warehouse/batches', { params: { poId: id, page: 1, size: 100 } })
+  batches.value = r.records || []
 }
 
 async function act(action, title) {
@@ -130,6 +238,17 @@ async function act(action, title) {
   }
   const r = await http.post(`/purchase/orders/${detail.value.order.id}/${action}`)
   ElMessage.success(`操作成功，当前状态：${PO_STATUS[r.order.status]?.text || r.order.status}`)
+  await load()
+}
+
+async function cancelOrder() {
+  try {
+    await ElMessageBox.confirm('确定取消该采购单？取消后状态变为「已关闭」，已下单未支付的会退回在途量。', '取消采购单', { type: 'warning' })
+  } catch (e) {
+    return
+  }
+  await http.post(`/purchase/orders/${detail.value.order.id}/cancel`)
+  ElMessage.success('采购单已取消')
   await load()
 }
 

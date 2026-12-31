@@ -23,10 +23,19 @@
           </template>
         </el-table-column>
       </el-table>
+      <div style="display: flex; justify-content: flex-end; margin-top: 12px">
+        <el-pagination
+          v-model:current-page="stockPage"
+          :page-size="size"
+          :total="stockTotal"
+          layout="total, prev, pager, next"
+          @current-change="loadStock"
+        />
+      </div>
     </el-card>
 
     <el-card shadow="never">
-      <template #header><span>库存流水（最近 200 条）</span></template>
+      <template #header><span>库存流水</span></template>
       <el-table :data="movements" size="small">
         <el-table-column prop="createdAt" label="时间" width="170" />
         <el-table-column label="类型" width="90">
@@ -45,6 +54,15 @@
         <el-table-column prop="sourceNo" label="来源单号" width="200" />
         <el-table-column prop="remark" label="备注" min-width="200" />
       </el-table>
+      <div style="display: flex; justify-content: flex-end; margin-top: 12px">
+        <el-pagination
+          v-model:current-page="movPage"
+          :page-size="size"
+          :total="movTotal"
+          layout="total, prev, pager, next, jumper"
+          @current-change="loadMovements"
+        />
+      </div>
     </el-card>
 
     <el-dialog v-model="dialogVisible" title="模拟店铺销售出库" width="460px">
@@ -77,6 +95,11 @@ import { CHANGE_TYPE } from '../utils/labels'
 const auth = useAuthStore()
 const stock = ref([])
 const movements = ref([])
+const stockPage = ref(1)
+const stockTotal = ref(0)
+const movPage = ref(1)
+const movTotal = ref(0)
+const size = 10
 const dialogVisible = ref(false)
 const submitting = ref(false)
 const current = ref(null)
@@ -89,11 +112,20 @@ function tagType(type) {
   return 'info'
 }
 
+async function loadStock() {
+  const r = await http.get('/warehouse/stock', { params: { page: stockPage.value, size } })
+  stock.value = r.records || []
+  stockTotal.value = r.total || 0
+}
+
+async function loadMovements() {
+  const r = await http.get('/warehouse/movements', { params: { page: movPage.value, size } })
+  movements.value = r.records || []
+  movTotal.value = r.total || 0
+}
+
 async function load() {
-  ;[stock.value, movements.value] = await Promise.all([
-    http.get('/warehouse/stock'),
-    http.get('/warehouse/movements')
-  ])
+  await Promise.all([loadStock(), loadMovements()])
 }
 
 function openSalesOut(row) {
